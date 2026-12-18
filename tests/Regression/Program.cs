@@ -25,6 +25,8 @@ try
     }
     Check(MediaUrl.IsSocialPage("https://www.youtube.com/live/abc"), "YouTube live page");
     Check(MediaUrl.IsSocialPage("https://vm.tiktok.com/abc"), "TikTok short page");
+    Check(MediaUrl.IsSocialPage("https://www.facebook.com/reel/123"), "Facebook reel is a social page");
+    Check(!new InstagramResolver().CanResolve("https://video.fbcdn.net/example.mp4"), "Facebook CDN is not classified as Instagram");
     Check(!MediaUrl.IsSocialPage("https://example.com/?u=https://x.com/a/status/1"), "No social match in query");
     Check(!MediaUrl.IsSocialPage("https://youtube.com.evil.test/watch?v=1"), "No spoofed platform host");
     Check(!new MediaFireResolver().CanResolve("https://evil.test/mediafire.com/file/x"), "MediaFire host validation");
@@ -120,6 +122,37 @@ try
     extensionRequest.Headers.Add("Origin", "chrome-extension://gdcnkipjepgidojhonbcfpgagchjcdci");
     using var extensionResponse = await http.SendAsync(extensionRequest);
     Check(extensionResponse.IsSuccessStatusCode, "IPC accepts packaged extension origin");
+
+    // Original filename preservation (Content-Disposition, RFC 5987, RFC 2047, Latin-1 UTF-8 mojibake, query disposition)
+    Check(SegmentedDownloader.ParseRawContentDispositionFileName("attachment; filename=My Setup v1.0.exe") == "My Setup v1.0.exe",
+        "Content-Disposition unquoted filename with spaces preserved");
+    Check(SegmentedDownloader.ParseRawContentDispositionFileName("attachment; filename*=UTF-8''%C3%96rnek%20Dosya.zip") == "Örnek Dosya.zip",
+        "Content-Disposition RFC 5987 UTF-8 filename decoded");
+    Check(SegmentedDownloader.ParseRawContentDispositionFileName("attachment; filename=\"=?UTF-8?B?VMO8cmvDp2VfRG9zeWEucGRm?=\"") == "Türkçe_Dosya.pdf",
+        "Content-Disposition RFC 2047 Base64 filename decoded");
+    Check(SegmentedDownloader.ParseRawContentDispositionFileName("attachment; filename=\"G\u00C3\u00BCncelleme.zip\"") == "Güncelleme.zip",
+        "Content-Disposition Latin-1 UTF-8 mojibake recovered");
+    Check(SegmentedDownloader.ExtractFileNameFromQueryDisposition("https://cdn.example.com/obj/9f8e7d?response-content-disposition=attachment%3B%20filename%3D%22Real_Archive.7z%22&X-Amz-Signature=abc") == "Real_Archive.7z",
+        "Query response-content-disposition filename extracted");
+    Check(SegmentedDownloader.IsGenericEndpointFileName("download.php") && !SegmentedDownloader.IsGenericEndpointFileName("Installer_v1.0.3.exe"),
+        "Generic endpoint filenames distinguished from real filenames");
+
+    // DirectHostResolver (Dropbox & Pixeldrain)
+    var directHost = new DirectHostResolver();
+    var dbxRes = await directHost.ResolveAsync("https://www.dropbox.com/scl/fi/abc123/Test_Archive.zip?rlkey=xyz&dl=0");
+    Check(dbxRes.IsSuccess && dbxRes.DirectUrl.Contains("dl=1", StringComparison.OrdinalIgnoreCase), "Dropbox share link rewritten to direct dl=1");
+    var pdRes = await directHost.ResolveAsync("https://pixeldrain.com/u/AbCdEf12");
+    Check(pdRes.IsSuccess && pdRes.DirectUrl == "https://pixeldrain.com/api/file/AbCdEf12?download", "Pixeldrain link rewritten to direct API download");
+
+    // AppLogger writes to IDMLite_Log.txt and redacts secrets
+    AppLogger.Info("TEST", $"Regression log entry for {AppLogger.SanitizeUrl("https://example.test/file.zip?token=TOPSECRET999&v=1")}");
+    string logContent = File.ReadAllText(AppLogger.LogFilePath);
+    Check(Path.GetFileName(AppLogger.LogFilePath) == "IDMLite_Log.txt" &&
+          logContent.Contains("Regression log entry", StringComparison.Ordinal) &&
+          logContent.Contains("token=[REDACTED]", StringComparison.Ordinal) &&
+          !logContent.Contains("TOPSECRET999", StringComparison.Ordinal),
+        "AppLogger writes operational log to IDMLite_Log.txt with secrets redacted");
+
     Console.WriteLine($"RESULT: {passed} passed");
 }
 finally { Directory.Delete(folder, true); }

@@ -135,25 +135,25 @@ public partial class SettingsDialog : Window
 
     private void BtnConnDec_Click(object sender, RoutedEventArgs e)
     {
-        _connectionsValue = Math.Clamp(_connectionsValue - 1, 1, 32);
+        _connectionsValue = AppLogic.setting(0, _connectionsValue - 1);
         TxtConnectionsVal.Text = _connectionsValue.ToString();
     }
 
     private void BtnConnInc_Click(object sender, RoutedEventArgs e)
     {
-        _connectionsValue = Math.Clamp(_connectionsValue + 1, 1, 32);
+        _connectionsValue = AppLogic.setting(0, _connectionsValue + 1);
         TxtConnectionsVal.Text = _connectionsValue.ToString();
     }
 
     private void BtnConcDec_Click(object sender, RoutedEventArgs e)
     {
-        _concurrentValue = Math.Clamp(_concurrentValue - 1, 1, 10);
+        _concurrentValue = AppLogic.setting(1, _concurrentValue - 1);
         TxtConcurrentVal.Text = _concurrentValue.ToString();
     }
 
     private void BtnConcInc_Click(object sender, RoutedEventArgs e)
     {
-        _concurrentValue = Math.Clamp(_concurrentValue + 1, 1, 10);
+        _concurrentValue = AppLogic.setting(1, _concurrentValue + 1);
         TxtConcurrentVal.Text = _concurrentValue.ToString();
     }
 
@@ -168,8 +168,8 @@ public partial class SettingsDialog : Window
                            ?? LocalizationManager.SupportedLanguages[0];
         CmbLanguage.SelectedItem = selectedLang;
 
-        _connectionsValue = Math.Clamp(s.MaxConnectionsPerDownload, 1, 32);
-        _concurrentValue = Math.Clamp(s.MaxConcurrentDownloads, 1, 10);
+        _connectionsValue = AppLogic.setting(0, s.MaxConnectionsPerDownload);
+        _concurrentValue = AppLogic.setting(1, s.MaxConcurrentDownloads);
         TxtConnectionsVal.Text = _connectionsValue.ToString();
         TxtConcurrentVal.Text = _concurrentValue.ToString();
 
@@ -410,9 +410,8 @@ public partial class SettingsDialog : Window
         s.SpeedLimitEnabled = ChkSpeedLimit.IsChecked == true;
         if (double.TryParse(TxtSpeedLimitValue.Text, out double speedVal))
         {
-            s.SpeedLimitBytesPerSec = CmbSpeedUnit.SelectedIndex == 1
-                ? (long)(speedVal * 1024 * 1024)
-                : (long)(speedVal * 1024);
+            long limit = AppLogic.speed_limit(speedVal, CmbSpeedUnit.SelectedIndex);
+            if (limit >= 0) s.SpeedLimitBytesPerSec = limit;
         }
 
         s.CloseToTray = ChkCloseToTray.IsChecked == true;
@@ -428,7 +427,7 @@ public partial class SettingsDialog : Window
         s.CategoryDirectories[DownloadCategory.Video] = TxtDirVideo.Text;
         s.CategoryDirectories[DownloadCategory.Programs] = TxtDirPrograms.Text;
 
-        if (int.TryParse(TxtIpcPort.Text, out int port) && port > 1024 && port < 65535)
+        if (int.TryParse(TxtIpcPort.Text, out int port) && AppLogic.setting(2, port) != 0)
         {
             s.IpcPort = port;
         }

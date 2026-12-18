@@ -91,6 +91,9 @@ internal static class Program
                     request.Response.ContentType = "application/octet-stream";
                     request.Response.ContentLength64 = 65536;
                     request.Response.AddHeader("Accept-Ranges", "bytes");
+                    // Either request can win the parallel HEAD / GET size probe.
+                    if (request.Request.HttpMethod == "GET")
+                        await request.Response.OutputStream.WriteAsync(new byte[65536]);
                     request.Response.Close();
                     return cookies;
                 });
@@ -243,13 +246,15 @@ internal static class Program
             Check(calls == 1 && Size(dialog).Text == "—", "browser title starts live metadata immediately without fake size");
             Check(((TextBlock)dialog.FindName("LblPreviewStatus")).Text == LocalizationManager.Instance.Get("Str_PreviewUpdating"),
                 "video panel explains that downloading is available immediately");
-            bool valid = (bool)typeof(AddDownloadDialog).GetMethod("ValidateAndCreateTask", BindingFlags.Instance | BindingFlags.NonPublic)!.Invoke(dialog, null)!;
-            Check(valid && dialog.CreatedTask?.Url.Contains("instagram.com/reel/dummy") == true, "download remains available while metadata resolves");
+            Check(!((Button)dialog.FindName("BtnDownloadNow")).IsEnabled,
+                "download button stays disabled while size is being resolved");
             var wait = System.Diagnostics.Stopwatch.StartNew();
             PumpUntil(() => wait.ElapsedMilliseconds > 8300);
             Check(!previewToken.IsCancellationRequested && Size(dialog).Text == "—", "preview remains active after old eight-second cutoff");
             complete.SetResult(Result("Resolved title"));
             PumpUntil(() => Size(dialog).Text == DownloadItemViewModel.FormatBytes(20 * 1024 * 1024));
+            Check(((Button)dialog.FindName("BtnDownloadNow")).IsEnabled,
+                "download button becomes enabled when the size is available");
             Check(((Border)dialog.FindName("PreviewNotice")).Visibility == Visibility.Collapsed, "resolved preview clears the pending notice");
             Check(Name(dialog).Text == "Resolved title.mp4", "resolved title and size update the existing dialog live");
             Check(((RadioButton)dialog.FindName("RbStreamVideo")).Content.ToString()!.Contains("1080p"), "resolved video quality is displayed");

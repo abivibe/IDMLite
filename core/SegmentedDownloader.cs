@@ -26,25 +26,6 @@ public class ServerDoesNotSupportRangeException : Exception
 
 public class SegmentedDownloader : IDisposable
 {
-    private static readonly HttpClient HttpClientInstance;
-
-    static SegmentedDownloader()
-    {
-        var handler = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            UseCookies = false,
-            AutomaticDecompression = DecompressionMethods.None,
-            PooledConnectionLifetime = TimeSpan.FromMinutes(15),
-            EnableMultipleHttp2Connections = true,
-            ConnectTimeout = TimeSpan.FromSeconds(25)
-        };
-        HttpClientInstance = new HttpClient(handler)
-        {
-            Timeout = TimeSpan.FromHours(24)
-        };
-    }
-
     public string Url { get; private set; }
     public string DestinationPath { get; private set; }
     internal Func<string?, string>? ResolveDestinationAfterProbe { get; set; }
@@ -59,6 +40,8 @@ public class SegmentedDownloader : IDisposable
     public long TotalBytes { get; set; }
     public long DownloadedBytes { get; private set; }
     public bool SupportsRange { get; set; }
+    public bool ProbeSucceeded { get; private set; }
+    public bool HasAuthoritativeFileName { get; private set; }
     public string? ETag { get; private set; }
     public DateTimeOffset? LastModified { get; private set; }
     public string? DestinationNameHint { get; set; }
@@ -156,24 +139,7 @@ public class SegmentedDownloader : IDisposable
     {
         string testPath = !string.IsNullOrEmpty(EffectiveDestinationName) ? EffectiveDestinationName : (SuggestedFileName ?? Url);
         string ext = Path.GetExtension(testPath).ToLowerInvariant();
-        if (ext is ".mp4" or ".webm" or ".mkv" or ".flv" or ".avi" or ".mov" or ".wmv" or ".m4v" or ".ts" or ".3gp")
-        {
-            return true;
-        }
-
-        if (Url.Contains("googlevideo.com", StringComparison.OrdinalIgnoreCase) ||
-            Url.Contains("twimg.com", StringComparison.OrdinalIgnoreCase) ||
-            Url.Contains("tiktokcdn.com", StringComparison.OrdinalIgnoreCase) ||
-            Url.Contains("cdninstagram.com", StringComparison.OrdinalIgnoreCase) ||
-            Url.Contains("fbcdn.net", StringComparison.OrdinalIgnoreCase) ||
-            Url.Contains("video.", StringComparison.OrdinalIgnoreCase) ||
-            Url.Contains("/video/", StringComparison.OrdinalIgnoreCase) ||
-            Url.Contains("videoplayback", StringComparison.OrdinalIgnoreCase))
-        {
-            return true;
-        }
-
-        return false;
+        return RustEngine.video(Url, ext) != 0;
     }
 
     /// <summary>
@@ -199,13 +165,20 @@ public class SegmentedDownloader : IDisposable
                Url.Contains("takeout-download", StringComparison.OrdinalIgnoreCase);
     }
 
+    public bool IsGitHubSourceArchiveStream()
+    {
+        if (string.IsNullOrWhiteSpace(Url)) return false;
+        return Regex.IsMatch(Url, @"^https?:\/\/(?:www\.)?github\.com\/[^\/]+\/[^\/]+\/archive\/", RegexOptions.IgnoreCase) ||
+               Regex.IsMatch(Url, @"^https?:\/\/codeload\.github\.com\/[^\/]+\/[^\/]+\/(?:zip|tar\.gz|legacy\.zip|legacy\.tar\.gz)\/", RegexOptions.IgnoreCase);
+    }
+
     /// <summary>
     /// Avoid extra connections for tiny files and single-use streams. Other
     /// files use verified byte ranges; compressed responses fall back safely.
     /// </summary>
     public bool IsSingleStreamPreferred()
     {
-        if ((IsVideoDownload() && !AllowVideoRanges) || IsDynamicTakeoutStream()) return true;
+        if ((IsVideoDownload() && !AllowVideoRanges) || IsDynamicTakeoutStream() || IsGitHubSourceArchiveStream()) return true;
 
         if (TotalBytes > 0 && TotalBytes < 64 * 1024 && ConnectionCount > 1)
         {
@@ -248,6 +221,7 @@ public class SegmentedDownloader : IDisposable
                                         !response.Content.Headers.ContentEncoding.All(e => string.Equals(e, "identity", StringComparison.OrdinalIgnoreCase));
                 if (!isHtml)
                 {
+                    ProbeSucceeded = true;
                     if (!isCompressedWire && response.Content.Headers.ContentLength.HasValue && response.Content.Headers.ContentLength.Value > 0)
                     {
                         TotalBytes = response.Content.Headers.ContentLength.Value;
@@ -267,16 +241,30 @@ public class SegmentedDownloader : IDisposable
 
         if (TotalBytes <= 0 && knownBytes > 0) TotalBytes = knownBytes;
         bool needsArchiveName = ResolveDestinationAfterProbe != null && string.IsNullOrWhiteSpace(SuggestedFileName) && mimeExt == null;
-        if ((!rangeOk || needsArchiveName) && !IsSingleStreamPreferred() && !IsGoogleDriveStream())
+        string rawUrlLeaf = Uri.TryCreate(responseFileUrl ?? Url, UriKind.Absolute, out var probeUri)
+            ? Path.GetFileName(probeUri.LocalPath)
+            : "";
+        bool needsNameFromGet = !HasAuthoritativeFileName &&
+            string.IsNullOrWhiteSpace(SuggestedFileName) &&
+            !string.IsNullOrEmpty(rawUrlLeaf) &&
+            IsGenericEndpointFileName(rawUrlLeaf);
+        if ((!rangeOk || needsArchiveName || !ProbeSucceeded || needsNameFromGet) && !IsSingleStreamPreferred() && !IsGoogleDriveStream())
         {
             try {
                 using var range = await SendWithRedirectsAsync(HttpMethod.Get, Url, new RangeHeaderValue(0, 0), cancellationToken).ConfigureAwait(false);
                 if (range.IsSuccessStatusCode)
                 {
                     ReadDispositionFileName(range);
-                    responseFileUrl = range.RequestMessage?.RequestUri?.AbsoluteUri;
+                    responseFileUrl = range.RequestMessage?.RequestUri?.AbsoluteUri ?? responseFileUrl;
                     var mediaType = range.Content.Headers.ContentType?.MediaType;
+                    if (!string.Equals(mediaType, "text/html", StringComparison.OrdinalIgnoreCase))
+                        ProbeSucceeded = true;
                     if (mediaType != null) mimeExt = GetExtensionFromMimeType(mediaType.ToLowerInvariant()) ?? mimeExt;
+                    if (TotalBytes <= 0 && range.StatusCode == HttpStatusCode.OK &&
+                        range.Content.Headers.ContentLength is long fullLen && fullLen > 0)
+                    {
+                        TotalBytes = fullLen;
+                    }
                 }
                 if (range.StatusCode == HttpStatusCode.PartialContent && range.Content.Headers.ContentRange is { From: 0, To: 0, Length: > 0 } contentRange) {
                     TotalBytes = contentRange.Length.Value;
@@ -286,20 +274,256 @@ public class SegmentedDownloader : IDisposable
                 }
             } catch (OperationCanceledException) { throw; } catch { }
         }
+
+        // Tier 3 fallback: if HEAD and Range both failed (e.g. 405/403/416 on strict file hosts),
+        // read headers via plain GET (ResponseHeadersRead disposes immediately without downloading body).
+        if (!ProbeSucceeded && !IsGoogleDriveStream())
+        {
+            try
+            {
+                using var getRes = await SendWithRedirectsAsync(HttpMethod.Get, Url, null, cancellationToken).ConfigureAwait(false);
+                if (getRes.IsSuccessStatusCode)
+                {
+                    responseFileUrl = getRes.RequestMessage?.RequestUri?.AbsoluteUri ?? responseFileUrl;
+                    string? mediaType = getRes.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
+                    bool isHtml = mediaType == "text/html";
+                    if (!isHtml)
+                    {
+                        ProbeSucceeded = true;
+                        ReadDispositionFileName(getRes);
+                        if (TotalBytes <= 0 && getRes.Content.Headers.ContentLength is long len && len > 0)
+                            TotalBytes = len;
+                        if (!string.IsNullOrEmpty(mediaType))
+                            mimeExt = GetExtensionFromMimeType(mediaType) ?? mimeExt;
+                        rangeOk = rangeOk || getRes.Headers.AcceptRanges.Contains("bytes");
+                    }
+                }
+            }
+            catch (OperationCanceledException) { throw; }
+            catch { }
+        }
+
         SupportsRange = rangeOk && TotalBytes > 0 && !IsSingleStreamPreferred();
 
-        if (string.IsNullOrWhiteSpace(SuggestedFileName) || !SuggestedFileName.Contains('.'))
+        if (!HasAuthoritativeFileName)
         {
-            SuggestedFileName = ResolveProperFileName(responseFileUrl ?? Url, mimeExt);
+            string? queryDispositionName = ExtractFileNameFromQueryDisposition(responseFileUrl ?? Url);
+            if (!string.IsNullOrWhiteSpace(queryDispositionName))
+            {
+                SuggestedFileName = queryDispositionName;
+                HasAuthoritativeFileName = true;
+            }
         }
+
+        if (string.IsNullOrWhiteSpace(SuggestedFileName) || !SuggestedFileName.Contains('.') || IsGenericEndpointFileName(SuggestedFileName))
+        {
+            string resolvedName = ResolveProperFileName(responseFileUrl ?? Url, mimeExt);
+            if (!string.IsNullOrWhiteSpace(resolvedName))
+            {
+                SuggestedFileName = resolvedName;
+                if (responseFileUrl != null && !string.Equals(responseFileUrl, Url, StringComparison.OrdinalIgnoreCase) &&
+                    !IsGenericEndpointFileName(resolvedName) && !resolvedName.EndsWith(".bin", StringComparison.OrdinalIgnoreCase))
+                {
+                    HasAuthoritativeFileName = true;
+                }
+            }
+        }
+
+        AppLogger.Info("PROBE", $"Direct probe complete | Url='{AppLogger.SanitizeUrl(Url)}' | Ok={ProbeSucceeded} | Size={TotalBytes} | Range={SupportsRange} | File='{SuggestedFileName}' | Authoritative={HasAuthoritativeFileName}");
     }
 
     private void ReadDispositionFileName(HttpResponseMessage response)
     {
+        // 1. Try .NET structured header first
         var disposition = response.Content.Headers.ContentDisposition;
         string? fileName = disposition?.FileNameStar ?? disposition?.FileName;
-        if (fileName != null && CleanFileName(fileName) is { Length: > 0 } cleaned)
-            SuggestedFileName = cleaned;
+
+        // 2. Fallback to raw Content-Disposition header (handles unquoted spaces, raw UTF-8, RFC 2047, duplicate params)
+        if (string.IsNullOrWhiteSpace(fileName) &&
+            response.Content.Headers.TryGetValues("Content-Disposition", out var rawValues))
+        {
+            foreach (string rawHeader in rawValues)
+            {
+                fileName = ParseRawContentDispositionFileName(rawHeader);
+                if (!string.IsNullOrWhiteSpace(fileName)) break;
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(fileName))
+        {
+            string cleaned = CleanFileName(fileName);
+            if (!string.IsNullOrWhiteSpace(cleaned))
+            {
+                SuggestedFileName = cleaned;
+                HasAuthoritativeFileName = true;
+            }
+        }
+    }
+
+    public static string? ParseRawContentDispositionFileName(string? header)
+    {
+        if (string.IsNullOrWhiteSpace(header)) return null;
+
+        // Priority 1: RFC 5987 filename*=charset'lang'percent-encoded
+        var starMatch = Regex.Match(header, @"filename\*\s*=\s*(?:""([^""]+)""|'([^']+)'|([^;\r\n]+))", RegexOptions.IgnoreCase);
+        if (starMatch.Success)
+        {
+            string val = (starMatch.Groups[1].Success ? starMatch.Groups[1].Value :
+                          starMatch.Groups[2].Success ? starMatch.Groups[2].Value :
+                          starMatch.Groups[3].Value).Trim();
+            if (!string.IsNullOrWhiteSpace(val)) return DecodeDispositionValue(val);
+        }
+
+        // Priority 2: Quoted filename="..."
+        var quotedMatch = Regex.Match(header, @"(?:^|[;\s])filename\s*=\s*""([^""]+)""", RegexOptions.IgnoreCase);
+        if (quotedMatch.Success)
+        {
+            string val = quotedMatch.Groups[1].Value.Trim();
+            if (!string.IsNullOrWhiteSpace(val)) return DecodeDispositionValue(val);
+        }
+
+        // Priority 3: Unquoted filename=... (may contain spaces up to semicolon)
+        var plainMatch = Regex.Match(header, @"(?:^|[;\s])filename\s*=\s*([^;\r\n]+)", RegexOptions.IgnoreCase);
+        if (plainMatch.Success)
+        {
+            string val = plainMatch.Groups[1].Value.Trim().Trim('"', '\'');
+            if (!string.IsNullOrWhiteSpace(val)) return DecodeDispositionValue(val);
+        }
+
+        return null;
+    }
+
+    private static string DecodeDispositionValue(string raw)
+    {
+        string value = raw.Trim('"', '\'', ' ');
+
+        // RFC 5987: UTF-8''... or ISO-8859-1''...
+        var rfc5987 = Regex.Match(value, @"^([A-Za-z0-9_-]+)''(.+)$");
+        if (rfc5987.Success)
+        {
+            try
+            {
+                string charset = rfc5987.Groups[1].Value;
+                string encoded = rfc5987.Groups[2].Value;
+                if (charset.Equals("utf-8", StringComparison.OrdinalIgnoreCase) ||
+                    charset.Equals("utf8", StringComparison.OrdinalIgnoreCase))
+                {
+                    return Uri.UnescapeDataString(encoded);
+                }
+                return Uri.UnescapeDataString(encoded);
+            }
+            catch { }
+        }
+
+        // RFC 2047 MIME encoded-word: =?UTF-8?B?...?= or =?UTF-8?Q?...?=
+        if (value.Contains("=?", StringComparison.Ordinal) && value.Contains("?=", StringComparison.Ordinal))
+        {
+            value = Regex.Replace(value, @"=\?([^?]+)\?([BQ])\?([^?]+)\?=", match =>
+            {
+                try
+                {
+                    string charset = match.Groups[1].Value;
+                    string encoding = match.Groups[2].Value.ToUpperInvariant();
+                    string payload = match.Groups[3].Value;
+                    var enc = System.Text.Encoding.GetEncoding(charset);
+                    if (encoding == "B")
+                    {
+                        return enc.GetString(Convert.FromBase64String(payload));
+                    }
+                    // Q-encoding
+                    var bytes = new List<byte>();
+                    for (int i = 0; i < payload.Length; i++)
+                    {
+                        if (payload[i] == '_') bytes.Add((byte)' ');
+                        else if (payload[i] == '=' && i + 2 < payload.Length &&
+                                 byte.TryParse(payload.AsSpan(i + 1, 2), System.Globalization.NumberStyles.HexNumber, null, out byte b))
+                        {
+                            bytes.Add(b);
+                            i += 2;
+                        }
+                        else bytes.Add((byte)payload[i]);
+                    }
+                    return enc.GetString(bytes.ToArray());
+                }
+                catch { return match.Value; }
+            }, RegexOptions.IgnoreCase);
+        }
+
+        if (value.Contains('%'))
+        {
+            try { value = Uri.UnescapeDataString(value); } catch { }
+        }
+
+        // Recover raw UTF-8 bytes sent inside ISO-8859-1 HTTP header (common mojibake on Turkish/European filenames)
+        if (LooksLikeLatin1Utf8Mojibake(value))
+        {
+            try
+            {
+                byte[] latin1Bytes = System.Text.Encoding.Latin1.GetBytes(value);
+                string recovered = System.Text.Encoding.UTF8.GetString(latin1Bytes);
+                if (!recovered.Contains('\uFFFD')) value = recovered;
+            }
+            catch { }
+        }
+
+        return value;
+    }
+
+    private static bool LooksLikeLatin1Utf8Mojibake(string text)
+    {
+        if (string.IsNullOrEmpty(text)) return false;
+        for (int i = 0; i < text.Length - 1; i++)
+        {
+            char c = text[i];
+            char next = text[i + 1];
+            if ((c == '\u00C3' || c == '\u00C4' || c == '\u00C5' || c == '\u00C2') && next >= '\u0080' && next <= '\u00BF')
+                return true;
+        }
+        return false;
+    }
+
+    public static string? ExtractFileNameFromQueryDisposition(string? url)
+    {
+        if (string.IsNullOrWhiteSpace(url)) return null;
+        try
+        {
+            var uri = new Uri(url);
+            if (string.IsNullOrEmpty(uri.Query)) return null;
+            var query = System.Web.HttpUtility.ParseQueryString(uri.Query);
+
+            string? rcd = query["response-content-disposition"] ?? query["rscd"] ?? query["content-disposition"];
+            if (!string.IsNullOrWhiteSpace(rcd))
+            {
+                string? parsed = ParseRawContentDispositionFileName(rcd);
+                if (!string.IsNullOrWhiteSpace(parsed))
+                {
+                    string cleaned = CleanFileName(parsed);
+                    if (!string.IsNullOrWhiteSpace(cleaned)) return cleaned;
+                }
+            }
+
+            foreach (string key in new[] { "filename", "file", "attname", "download_name" })
+            {
+                string? v = query[key];
+                if (!string.IsNullOrWhiteSpace(v) && v.Contains('.') && v.Length <= 200)
+                {
+                    string cleaned = CleanFileName(v);
+                    if (!string.IsNullOrWhiteSpace(cleaned)) return cleaned;
+                }
+            }
+        }
+        catch { }
+        return null;
+    }
+
+    public static bool IsGenericEndpointFileName(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name)) return true;
+        string lower = name.Trim().ToLowerInvariant();
+        string stem = Path.GetFileNameWithoutExtension(lower);
+        string ext = Path.GetExtension(lower);
+        if (ext is ".php" or ".aspx" or ".asp" or ".jsp" or ".cgi" or ".do" or ".bin") return true;
+        return stem is "download" or "dl" or "get" or "file" or "attachment" or "uc" or "export" or "view" or "watch" or "stream" or "videoplayback" or "index";
     }
 
     public async Task ProbeAsync(CancellationToken cancellationToken = default)
@@ -396,6 +620,11 @@ public class SegmentedDownloader : IDisposable
                 {
                     response.Dispose();
                     response = await SendWithRedirectsAsync(HttpMethod.Get, Url, new RangeHeaderValue(0, 0), cancellationToken).ConfigureAwait(false);
+                    if (!response.IsSuccessStatusCode)
+                    {
+                        response.Dispose();
+                        response = await SendWithRedirectsAsync(HttpMethod.Get, Url, null, cancellationToken).ConfigureAwait(false);
+                    }
                 }
             }
         }
@@ -416,6 +645,7 @@ public class SegmentedDownloader : IDisposable
 
             if (!isHtmlProbe)
             {
+                ProbeSucceeded = true;
                 if (response.Content.Headers.ContentLength.HasValue && response.Content.Headers.ContentLength.Value > 1)
                 {
                     TotalBytes = response.Content.Headers.ContentLength.Value;
@@ -468,15 +698,9 @@ public class SegmentedDownloader : IDisposable
                         TotalBytes = rangeRes.Content.Headers.ContentLength.Value;
                     }
 
-                    if (string.IsNullOrEmpty(SuggestedFileName))
+                    if (!HasAuthoritativeFileName)
                     {
-                        var rcd = rangeRes.Content.Headers.ContentDisposition;
-                        string? rname = rcd?.FileNameStar ?? rcd?.FileName;
-                        if (!string.IsNullOrWhiteSpace(rname))
-                        {
-                            string cleaned = CleanFileName(rname);
-                            if (!string.IsNullOrWhiteSpace(cleaned)) SuggestedFileName = cleaned;
-                        }
+                        ReadDispositionFileName(rangeRes);
                     }
                 }
                 catch { }
@@ -490,19 +714,38 @@ public class SegmentedDownloader : IDisposable
             // Extract file name from disposition if present
             ReadDispositionFileName(response);
 
+            string finalResolvedUrl = response.RequestMessage?.RequestUri?.ToString() ?? Url;
+            if (!HasAuthoritativeFileName)
+            {
+                string? queryDisp = ExtractFileNameFromQueryDisposition(finalResolvedUrl);
+                if (!string.IsNullOrWhiteSpace(queryDisp))
+                {
+                    SuggestedFileName = queryDisp;
+                    HasAuthoritativeFileName = true;
+                }
+            }
+
             // Inspect ContentType for media/archive extension detection
             string? mediaType = response.Content.Headers.ContentType?.MediaType?.ToLowerInvariant();
             string? mimeExt = !string.IsNullOrEmpty(mediaType) ? GetExtensionFromMimeType(mediaType) : null;
 
-            if (string.IsNullOrWhiteSpace(SuggestedFileName) || 
-                SuggestedFileName.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) ||
-                SuggestedFileName.Equals("view", StringComparison.OrdinalIgnoreCase) ||
-                SuggestedFileName.Equals("watch", StringComparison.OrdinalIgnoreCase) ||
-                SuggestedFileName.Equals("videoplayback", StringComparison.OrdinalIgnoreCase) ||
+            if (string.IsNullOrWhiteSpace(SuggestedFileName) ||
+                IsGenericEndpointFileName(SuggestedFileName) ||
                 !SuggestedFileName.Contains('.'))
             {
-                SuggestedFileName = ResolveProperFileName(response.RequestMessage?.RequestUri?.ToString() ?? Url, mimeExt);
+                string proper = ResolveProperFileName(finalResolvedUrl, mimeExt);
+                if (!string.IsNullOrWhiteSpace(proper))
+                {
+                    SuggestedFileName = proper;
+                    if (!string.Equals(finalResolvedUrl, Url, StringComparison.OrdinalIgnoreCase) &&
+                        !IsGenericEndpointFileName(proper) && !proper.EndsWith(".bin", StringComparison.OrdinalIgnoreCase))
+                    {
+                        HasAuthoritativeFileName = true;
+                    }
+                }
             }
+
+            AppLogger.Info("PROBE", $"Probe complete | Url='{AppLogger.SanitizeUrl(Url)}' | Final='{AppLogger.SanitizeUrl(finalResolvedUrl)}' | Ok={ProbeSucceeded} | Size={TotalBytes} | Range={SupportsRange} | File='{SuggestedFileName}' | Authoritative={HasAuthoritativeFileName}");
         }
     }
 
@@ -642,6 +885,7 @@ public class SegmentedDownloader : IDisposable
                 }
                 catch (Exception ex) when (ex is ServerDoesNotSupportRangeException or IOException && !ct.IsCancellationRequested)
                 {
+                    AppLogger.Warn("DOWNLOAD", $"Segmented transfer fell back to single-stream for '{Path.GetFileName(DestinationPath)}': {ex.Message}");
                     fallbackToSingleStream = true;
                     SupportsRange = false;
                     lock (_stateLock) InitializeSegments();
@@ -711,6 +955,7 @@ public class SegmentedDownloader : IDisposable
                 try { File.Delete(MetadataPath); } catch { }
             }
 
+            AppLogger.Info("DOWNLOAD", $"SegmentedDownloader completed | File='{Path.GetFileName(DestinationPath)}' | Bytes={TotalBytes} | SHA256={ComputedSha256 ?? "-"}");
             Completed?.Invoke(this, DestinationPath);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
@@ -720,6 +965,7 @@ public class SegmentedDownloader : IDisposable
         }
         catch (Exception ex)
         {
+            AppLogger.Error("DOWNLOAD", $"SegmentedDownloader failed | Url='{AppLogger.SanitizeUrl(Url)}' | File='{Path.GetFileName(DestinationPath)}'", ex);
             SetStatus(DownloadStatus.Error);
             SaveMetadata();
             Error?.Invoke(this, ex);
@@ -1199,35 +1445,49 @@ public class SegmentedDownloader : IDisposable
             }
 
             var currentUri = new Uri(currentUrl);
-            using var req = new HttpRequestMessage(currentMethod, currentUrl);
-            ApplyHeadersWithoutCookies(req);
-
             string cookieHeader = CookiesFor(currentUri);
-            if (!string.IsNullOrEmpty(cookieHeader))
-            {
-                req.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
-            }
 
-            // Do not send Range header to accounts.google.com during auth hops
-            if (range != null && !currentUri.Host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase))
+            HttpResponseMessage res = null!;
+            const int maxTransientAttempts = 2;
+            for (int attempt = 1; attempt <= maxTransientAttempts; attempt++)
             {
-                req.Headers.Range = range;
-                if (!string.IsNullOrEmpty(ETag) && !ETag.StartsWith("W/", StringComparison.OrdinalIgnoreCase))
-                    req.Headers.IfRange = new RangeConditionHeaderValue(EntityTagHeaderValue.Parse(ETag));
-                else if (LastModified.HasValue)
-                    req.Headers.IfRange = new RangeConditionHeaderValue(LastModified.Value);
-            }
+                using var attemptReq = new HttpRequestMessage(currentMethod, currentUrl);
+                ApplyHeadersWithoutCookies(attemptReq);
+                if (!string.IsNullOrEmpty(cookieHeader))
+                {
+                    attemptReq.Headers.TryAddWithoutValidation("Cookie", cookieHeader);
+                }
+                if (range != null && !currentUri.Host.Equals("accounts.google.com", StringComparison.OrdinalIgnoreCase))
+                {
+                    attemptReq.Headers.Range = range;
+                    if (!string.IsNullOrEmpty(ETag) && !ETag.StartsWith("W/", StringComparison.OrdinalIgnoreCase))
+                        attemptReq.Headers.IfRange = new RangeConditionHeaderValue(EntityTagHeaderValue.Parse(ETag));
+                    else if (LastModified.HasValue)
+                        attemptReq.Headers.IfRange = new RangeConditionHeaderValue(LastModified.Value);
+                }
 
-            using var headerDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            headerDeadline.CancelAfter(TimeSpan.FromSeconds(30));
-            HttpResponseMessage res;
-            try
-            {
-                res = await HttpClientInstance.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, headerDeadline.Token).ConfigureAwait(false);
-            }
-            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
-            {
-                throw new TimeoutException("Timed out waiting for download response headers.");
+                using var headerDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                headerDeadline.CancelAfter(TimeSpan.FromSeconds(30));
+                try
+                {
+                    res = await RustEngine.SendAsync(attemptReq, headerDeadline.Token).ConfigureAwait(false);
+                    break;
+                }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested)
+                {
+                    if (attempt < maxTransientAttempts)
+                    {
+                        AppLogger.Warn("HTTP", $"Header timeout on {AppLogger.SanitizeUrl(currentUrl)} (attempt {attempt}/{maxTransientAttempts}), retrying...");
+                        await Task.Delay(500, ct).ConfigureAwait(false);
+                        continue;
+                    }
+                    throw new TimeoutException("Timed out waiting for download response headers.");
+                }
+                catch (Exception ex) when (attempt < maxTransientAttempts && ex is HttpRequestException or IOException)
+                {
+                    AppLogger.Warn("HTTP", $"Transient transport error on {AppLogger.SanitizeUrl(currentUrl)} (attempt {attempt}/{maxTransientAttempts}): {ex.Message}");
+                    await Task.Delay(500, ct).ConfigureAwait(false);
+                }
             }
 
             CaptureSetCookiesFromResponse(res, currentUri);
@@ -1430,25 +1690,33 @@ public class SegmentedDownloader : IDisposable
 
     public static string ResolveProperFileName(string url, string? mimeExtension)
     {
+        string? queryName = ExtractFileNameFromQueryDisposition(url);
+        if (!string.IsNullOrWhiteSpace(queryName))
+        {
+            return queryName;
+        }
+
         try
         {
             var uri = new Uri(url);
             string rawName = Path.GetFileName(uri.LocalPath);
             if (!string.IsNullOrWhiteSpace(rawName))
             {
-                rawName = MakeSafeFileName(WebUtility.UrlDecode(rawName));
-                if (rawName.Contains('.') && !rawName.EndsWith(".bin", StringComparison.OrdinalIgnoreCase))
+                string decoded;
+                try { decoded = Uri.UnescapeDataString(rawName); }
+                catch { decoded = WebUtility.UrlDecode(rawName); }
+                rawName = MakeSafeFileName(decoded);
+                if (rawName.Contains('.') && !IsGenericEndpointFileName(rawName))
                 {
                     return rawName;
                 }
 
                 // If path has a sensible name without extension, attach detected mime extension
-                if (!string.IsNullOrWhiteSpace(mimeExtension) && 
-                    !rawName.Equals("view", StringComparison.OrdinalIgnoreCase) &&
-                    !rawName.Equals("watch", StringComparison.OrdinalIgnoreCase) &&
-                    !rawName.Equals("stream", StringComparison.OrdinalIgnoreCase) &&
-                    !rawName.Equals("videoplayback", StringComparison.OrdinalIgnoreCase))
+                if (!string.IsNullOrWhiteSpace(mimeExtension) && !IsGenericEndpointFileName(rawName))
                 {
+                    string stem = Path.GetFileNameWithoutExtension(rawName);
+                    if (!string.IsNullOrWhiteSpace(stem))
+                        return stem + mimeExtension;
                     return rawName + mimeExtension;
                 }
             }

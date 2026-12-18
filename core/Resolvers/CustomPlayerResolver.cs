@@ -6,59 +6,18 @@ namespace IDMLite.Core.Resolvers;
 
 public class CustomPlayerResolver : ILinkResolver
 {
-    private static readonly HttpClient HttpClient = new(new HttpClientHandler
-    {
-        AutomaticDecompression = DecompressionMethods.All
-    })
+    private static readonly HttpClient HttpClient = new(new RustResolverHandler())
     {
         Timeout = TimeSpan.FromSeconds(10)
     };
 
     public string ServiceName => "Custom & Generic Web Player Resolver";
 
-    public static bool IsGenericVideoHost(string url)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return false;
-        return url.Contains("vimeo.com/", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("dailymotion.com/", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("dai.ly/", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("twitch.tv/", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("kick.com/", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("streamable.com/", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("rumble.com/", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("bilibili.com/", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("ok.ru/video", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("vk.com/video", StringComparison.OrdinalIgnoreCase);
-    }
+    public static bool IsGenericVideoHost(string url) =>
+        !string.IsNullOrWhiteSpace(url) && (RustEngine.player_kind(url) & 1) != 0;
 
-    public bool CanResolve(string url)
-    {
-        if (string.IsNullOrWhiteSpace(url)) return false;
-
-        // Never intercept YouTube, Instagram, TikTok, or X/Twitter here (they have dedicated engines)
-        if (url.Contains("youtube.com", StringComparison.OrdinalIgnoreCase) ||
-            url.Contains("youtu.be", StringComparison.OrdinalIgnoreCase) ||
-            url.Contains("instagram.com", StringComparison.OrdinalIgnoreCase) ||
-            url.Contains("tiktok.com", StringComparison.OrdinalIgnoreCase) ||
-            url.Contains("twitter.com", StringComparison.OrdinalIgnoreCase) ||
-            url.Contains("x.com", StringComparison.OrdinalIgnoreCase))
-        {
-            return false;
-        }
-
-        // Matches direct media, streaming protocols, or generic video hosting sites
-        return url.Contains(".m3u8", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains(".mpd", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains(".mp4", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains(".webm", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains(".mkv", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains(".flv", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains(".mov", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("/videoplayback", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("/stream/", StringComparison.OrdinalIgnoreCase) ||
-               url.Contains("player", StringComparison.OrdinalIgnoreCase) ||
-               IsGenericVideoHost(url);
-    }
+    public bool CanResolve(string url) =>
+        !string.IsNullOrWhiteSpace(url) && (RustEngine.player_kind(url) & 2) != 0;
 
     public async Task<ResolvedLinkResult> ResolveAsync(string url, CancellationToken cancellationToken = default)
     {

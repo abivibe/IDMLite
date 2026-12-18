@@ -37,6 +37,9 @@ public partial class MainWindow : Window
     private string _currentSearchText = "";
     private System.Windows.Forms.NotifyIcon? _notifyIcon;
     private bool _isExplicitExit = false;
+    private System.Windows.Threading.DispatcherTimer? _updateCheckTimer;
+    private bool _isCheckingUpdates = false;
+    private Version? _dismissedUpdateVersion;
 
     public MainWindow(SettingsManager settingsManager, DownloadQueueManager queueManager, IpcServer ipcServer)
     {
@@ -119,6 +122,121 @@ public partial class MainWindow : Window
         }
         SelectCategory("All", animate: false);
         UpdateWindowStateChrome();
+        StartPeriodicUpdateChecks();
+    }
+
+    private void StartPeriodicUpdateChecks()
+    {
+        // Skip live GitHub checks during automated visual/headless test runs
+        if (!string.IsNullOrEmpty(Environment.GetEnvironmentVariable("IDMLITE_DATA_DIR"))) return;
+
+        _updateCheckTimer = new System.Windows.Threading.DispatcherTimer
+        {
+            Interval = TimeSpan.FromHours(2)
+        };
+        _updateCheckTimer.Tick += async (_, _) => await CheckForUpdatesAsync(userInitiated: false);
+        _updateCheckTimer.Start();
+
+        // Check shortly after startup without blocking UI load
+        _ = Task.Run(async () =>
+        {
+            await Task.Delay(TimeSpan.FromSeconds(4)).ConfigureAwait(false);
+            await Dispatcher.InvokeAsync(async () => await CheckForUpdatesAsync(userInitiated: false));
+        });
+    }
+
+    private async void BtnCheckUpdates_Click(object sender, RoutedEventArgs e)
+    {
+        await CheckForUpdatesAsync(userInitiated: true);
+    }
+
+    private async Task CheckForUpdatesAsync(bool userInitiated)
+    {
+        if (_isCheckingUpdates) return;
+        _isCheckingUpdates = true;
+        try
+        {
+            var currentVer = IDMLite.Core.Services.GitHubUpdateService.GetCurrentAppVersion(typeof(MainWindow).Assembly);
+            IDMLite.Core.Services.AppLogger.Info("UPDATER", $"Checking for updates | Current={currentVer} | UserInitiated={userInitiated}");
+            var update = await IDMLite.Core.Services.GitHubUpdateService.CheckForUpdateAsync(currentVer);
+            if (update == null)
+            {
+                IDMLite.Core.Services.AppLogger.Info("UPDATER", "Application is up to date.");
+                if (userInitiated)
+                {
+                    MessageBox.Show(
+                        this,
+                        LocalizationManager.Instance.Get("Str_UpdaterUpToDate", "IDMLite zaten en güncel sürümde."),
+                        "IDMLite",
+                        MessageBoxButton.OK,
+                        MessageBoxImage.Information);
+                }
+                return;
+            }
+
+            IDMLite.Core.Services.AppLogger.Info("UPDATER", $"Update available | Latest={update.LatestVersion} | Asset='{update.InstallerFileName}'");
+            if (!userInitiated && _dismissedUpdateVersion != null && _dismissedUpdateVersion >= update.LatestVersion)
+                return;
+
+            var modal = new UpdateAvailableDialog(update) { Owner = IsVisible ? this : null };
+            bool? accepted = modal.ShowDialog();
+            if (accepted == true)
+            {
+                IDMLite.Core.Services.AppLogger.Info("UPDATER", $"User accepted update to {update.LatestVersion}, launching Updater.exe...");
+                LaunchUpdateAndShutdown(update);
+            }
+            else
+            {
+                IDMLite.Core.Services.AppLogger.Info("UPDATER", $"User dismissed update {update.LatestVersion}");
+                _dismissedUpdateVersion = update.LatestVersion;
+            }
+        }
+        catch (Exception updateEx)
+        {
+            IDMLite.Core.Services.AppLogger.Warn("UPDATER", $"Update check failed: {updateEx.Message}");
+        }
+        finally
+        {
+            _isCheckingUpdates = false;
+        }
+    }
+
+    private void LaunchUpdateAndShutdown(IDMLite.Core.Services.GitHubReleaseUpdateInfo update)
+    {
+        try
+        {
+            _queueManager.PauseAll();
+            foreach (var job in Torrents.Jobs) job.Pause();
+
+            bool launched = IDMLite.Core.Services.GitHubUpdateService.LaunchStagedUpdater(
+                AppContext.BaseDirectory,
+                update,
+                Environment.ProcessId);
+
+            if (!launched)
+            {
+                MessageBox.Show(
+                    this,
+                    "Updater.exe bulunamadı.",
+                    "IDMLite",
+                    MessageBoxButton.OK,
+                    MessageBoxImage.Warning);
+                return;
+            }
+
+            _isExplicitExit = true;
+            if (_notifyIcon != null)
+            {
+                _notifyIcon.Visible = false;
+                _notifyIcon.Dispose();
+                _notifyIcon = null;
+            }
+            Application.Current.Shutdown();
+        }
+        catch (Exception ex)
+        {
+            MessageBox.Show(this, $"Güncelleyici başlatılamadı: {ex.Message}", "IDMLite", MessageBoxButton.OK, MessageBoxImage.Error);
+        }
     }
 
     private void UpdateWindowStateChrome()
@@ -568,11 +686,10 @@ public partial class MainWindow : Window
         if (LblActiveDownloads == null || LblSpeedLimitStatus == null || LblItemCount == null || _settingsManager == null) return;
 
         var loc = LocalizationManager.Instance;
-        int active = _allViewModels.Count(v => v.Status is DownloadStatus.Downloading or DownloadStatus.Connecting or DownloadStatus.Assembling or DownloadStatus.Verifying);
-        int unfinished = _allViewModels.Count(v => v.Status != DownloadStatus.Completed);
-        int completed = _allViewModels.Count(v => v.Status == DownloadStatus.Completed);
-        int torrents = _allViewModels.Count(v => !v.IsSingleFile);
-        int total = _allViewModels.Count;
+        var rows = _allViewModels.Select(v => new AppLogic.Row(v)).ToArray();
+        var summary = AppLogic.dashboard(rows, rows.Length);
+        int active = summary.Active, unfinished = summary.Unfinished, completed = summary.Completed;
+        int torrents = summary.Torrents, total = summary.Total;
 
         // Sidebar counts
         TxtCountAll.Text = total.ToString();
@@ -591,77 +708,17 @@ public partial class MainWindow : Window
             : "";
 
         UpdateTotalSpeed();
-        UpdateMainTaskbarProgress();
-    }
-
-    private void UpdateMainTaskbarProgress()
-    {
-        if (MainTaskbarInfo == null) return;
-
-        var activeTasks = _allViewModels
-            .Where(v => v.Status is DownloadStatus.Downloading or DownloadStatus.Connecting or DownloadStatus.Assembling or DownloadStatus.Verifying)
-            .ToList();
-
-        if (activeTasks.Count > 0)
+        if (MainTaskbarInfo != null)
         {
-            var sizedTasks = activeTasks.Where(v => v.TotalSize > 0).ToList();
-            if (sizedTasks.Count > 0)
-            {
-                double avgProgress = sizedTasks.Average(v => v.ProgressPercentage) / 100.0;
-                MainTaskbarInfo.ProgressState = TaskbarItemProgressState.Normal;
-                MainTaskbarInfo.ProgressValue = Math.Clamp(avgProgress, 0.02, 1.0);
-            }
-            else
-            {
-                MainTaskbarInfo.ProgressState = TaskbarItemProgressState.Indeterminate;
-            }
-        }
-        else if (_allViewModels.Any(v => v.Status == DownloadStatus.Error))
-        {
-            MainTaskbarInfo.ProgressState = TaskbarItemProgressState.Error;
-            MainTaskbarInfo.ProgressValue = 1.0;
-        }
-        else if (_allViewModels.Any(v => v.Status == DownloadStatus.Paused))
-        {
-            MainTaskbarInfo.ProgressState = TaskbarItemProgressState.Paused;
-            MainTaskbarInfo.ProgressValue = 0.5;
-        }
-        else
-        {
-            MainTaskbarInfo.ProgressState = TaskbarItemProgressState.None;
-            MainTaskbarInfo.ProgressValue = 0.0;
+            MainTaskbarInfo.ProgressState = (TaskbarItemProgressState)summary.State;
+            MainTaskbarInfo.ProgressValue = summary.Progress;
         }
     }
 
     private void ApplyFilter()
     {
         _filteredViewModels.Clear();
-
-        var query = _allViewModels.AsEnumerable();
-
-        // Category filter
-        query = _currentCategoryFilter switch
-        {
-            "Torrent" => query.Where(v => !v.IsSingleFile),
-            "Unfinished" => query.Where(v => v.Status != DownloadStatus.Completed),
-            "Finished" => query.Where(v => v.Status == DownloadStatus.Completed),
-            "Compressed" => query.Where(v => v.Category == DownloadCategory.Compressed),
-            "Documents" => query.Where(v => v.Category == DownloadCategory.Documents),
-            "Music" => query.Where(v => v.Category == DownloadCategory.Music),
-            "Video" => query.Where(v => v.Category == DownloadCategory.Video),
-            "Programs" => query.Where(v => v.Category == DownloadCategory.Programs),
-            "Other" => query.Where(v => v.Category == DownloadCategory.Other),
-            _ => query
-        };
-
-        // Text search
-        if (!string.IsNullOrWhiteSpace(_currentSearchText))
-        {
-            query = query.Where(v =>
-                v.FileName.Contains(_currentSearchText, StringComparison.OrdinalIgnoreCase) ||
-                v.Url.Contains(_currentSearchText, StringComparison.OrdinalIgnoreCase));
-        }
-
+        var query = AppLogic.Filter(_allViewModels, _currentCategoryFilter, _currentSearchText);
         foreach (var item in query)
         {
             _filteredViewModels.Add(item);
@@ -745,10 +802,37 @@ public partial class MainWindow : Window
 
     private List<DownloadItemViewModel> GetTargetViewModels()
     {
-        var checkedItems = _filteredViewModels.Where(v => v.IsChecked).ToList();
-        if (checkedItems.Count > 0) return checkedItems;
-        var selected = GetSelectedViewModel();
-        return selected != null ? new List<DownloadItemViewModel> { selected } : new List<DownloadItemViewModel>();
+        var marked = _filteredViewModels.Where(v => v.IsChecked).ToList();
+        var selected = GridDownloads.SelectedItems.OfType<DownloadItemViewModel>().ToList();
+        return AppLogic.selection(marked.Count, selected.Count) switch
+        {
+            0 => marked.DistinctBy(v => v.Task.Id).ToList(),
+            1 => selected.DistinctBy(v => v.Task.Id).ToList(),
+            _ => GetSelectedViewModel() is { } item ? [item] : []
+        };
+    }
+
+    private void GridDownloads_PreviewKeyDown(object sender, KeyEventArgs e)
+    {
+        if (e.Key == Key.Delete)
+        {
+            e.Handled = true;
+            BtnDelete_Click(sender, new RoutedEventArgs());
+        }
+    }
+
+    private void GridDownloads_PreviewMouseRightButtonDown(object sender, MouseButtonEventArgs e)
+    {
+        // Preserve multi-selection when right-clicking a row that is already selected
+        var dep = e.OriginalSource as DependencyObject;
+        while (dep != null && dep is not DataGridRow)
+        {
+            dep = VisualTreeHelper.GetParent(dep);
+        }
+        if (dep is DataGridRow row && row.IsSelected && GridDownloads.SelectedItems.Count > 1)
+        {
+            e.Handled = true;
+        }
     }
 
     private void BtnAddUrl_Click(object sender, RoutedEventArgs e)
@@ -815,39 +899,36 @@ public partial class MainWindow : Window
 
     private async void BtnDelete_Click(object sender, RoutedEventArgs e)
     {
+        await PromptAndDeleteSelectedAsync(defaultDeleteFromDisk: false);
+    }
+
+    private async void ContextDeleteAll_Click(object sender, RoutedEventArgs e)
+    {
+        await PromptAndDeleteSelectedAsync(defaultDeleteFromDisk: true);
+    }
+
+    private async Task PromptAndDeleteSelectedAsync(bool defaultDeleteFromDisk)
+    {
         var targets = GetTargetViewModels();
         if (targets.Count == 0) return;
 
-        string prompt = targets.Count == 1
-            ? $"'{targets[0].FileName}' indirmesini listeden kaldırmak istiyor musunuz?"
-            : $"{targets.Count} indirmeyi listeden kaldırmak istiyor musunuz?";
+        var dlg = new DeleteConfirmDialog(
+            targets.Count,
+            targets.Count == 1 ? targets[0].FileName : null,
+            defaultDeleteFromDisk)
+        {
+            Owner = this
+        };
 
-        var res = MessageBox.Show(prompt, "İndirmeyi Kaldır", MessageBoxButton.YesNo, MessageBoxImage.Question);
-        if (res != MessageBoxResult.Yes) return;
+        if (dlg.ShowDialog() != true) return;
+        bool deleteFromDisk = dlg.DeleteFromDisk;
+        IDMLite.Core.Services.AppLogger.Info("UI", $"User deleting {targets.Count} item(s) | DeleteFromDisk={deleteFromDisk}");
 
         foreach (var item in targets)
         {
             var torrent = Torrents.Jobs.FirstOrDefault(j => j.Summary == item.Task);
-            if (torrent != null) await torrent.RemoveAsync();
-            else _queueManager.Remove(item.Task, deleteFiles: false);
-        }
-    }
-
-    private void ContextDeleteAll_Click(object sender, RoutedEventArgs e)
-    {
-        var selected = GetSelectedViewModel();
-        if (selected != null)
-        {
-            var res = MessageBox.Show(
-                $"'{selected.FileName}' dosyasını hem listeden hem de diskten tamamen silmek istediğinize emin misiniz?",
-                "Dosyayı ve Listeyi Sil",
-                MessageBoxButton.YesNo,
-                MessageBoxImage.Warning);
-
-            if (res == MessageBoxResult.Yes)
-            {
-                _queueManager.Remove(selected.Task, deleteFiles: true);
-            }
+            if (torrent != null) await torrent.RemoveAsync(deleteFiles: deleteFromDisk);
+            else _queueManager.Remove(item.Task, deleteFiles: deleteFromDisk);
         }
     }
 
@@ -985,6 +1066,7 @@ public partial class MainWindow : Window
         var dlg = new SettingsDialog(_settingsManager, _queueManager) { Owner = this };
         if (dlg.ShowDialog() == true)
         {
+            IDMLite.Core.Services.AppLogger.Info("UI", $"Settings updated | Lang={_settingsManager.Current.Language} | MaxConn={_settingsManager.Current.MaxConnectionsPerDownload} | MaxConc={_settingsManager.Current.MaxConcurrentDownloads}");
             UpdateStatusBar();
         }
     }
@@ -1002,6 +1084,7 @@ public partial class MainWindow : Window
 
     private void MenuExit_Click(object sender, RoutedEventArgs e)
     {
+        IDMLite.Core.Services.AppLogger.Info("UI", "User requested application exit.");
         _isExplicitExit = true;
         if (_notifyIcon != null)
         {
@@ -1015,7 +1098,7 @@ public partial class MainWindow : Window
     private void MenuAbout_Click(object sender, RoutedEventArgs e)
     {
         MessageBox.Show(
-            "IDMLite v1.0.3\n\nAçık Kaynak Kodlu Çok Kanallı İndirme Yöneticisi\n\n• Multi-Thread Eşzamanlı Parça İndirme (Range Request)\n• HLS (.m3u8) Video İndirme Motoru\n• Manifest V3 Tarayıcı Video Yakalama Paneli\n• Native Messaging Host & Yerel REST IPC",
+            "IDMLite v1.0.4\n\nAçık Kaynak Kodlu Çok Kanallı İndirme Yöneticisi\n\n• Multi-Thread Eşzamanlı Parça İndirme (Range Request)\n• HLS (.m3u8) Video İndirme Motoru\n• Manifest V3 Tarayıcı Video Yakalama Paneli\n• Native Messaging Host & Yerel REST IPC",
             "Hakkında - IDMLite",
             MessageBoxButton.OK,
             MessageBoxImage.Information);

@@ -2,6 +2,14 @@
 
 IDMLite is an open-source desktop application that allows you to easily and quickly download videos, music, and files from the internet.
 
+## v1.0.4
+
+The native Rust library handles HTTP transport (including resolver requests), byte ranges, rate calculations, HLS playlist selection, social page and CDN matching, link extraction, native action validation, torrent monitoring and WPF display policies. The extension loads the Rust capture module as WebAssembly. The social worker uses Rust for YouTube metadata and public MP4 transfers, with yt-dlp for signed stream metadata and FFmpeg for muxing. The release no longer builds or loads Dart.
+
+WPF and the C# host manage the UI, queue, file writes, checkpoints, scoped cookies, redirects, provider-specific workflows and IPC. MonoTorrent handles peer transfers. Authenticated, audio-only and fallback jobs can still use yt-dlp. The browser API bindings and page integration use JavaScript.
+
+Build on Windows x64 with the MSVC Rust toolchain, the wasm32-unknown-unknown target and Visual Studio C++ build tools. Run `scripts/build.ps1` followed by `installer/build_installer.ps1`. Cargo builds `idmlite_app.dll` and `idm_social_engine.exe` when the core project builds. Regenerate `extension/capture.js` with `scripts/build_capture.ps1` after changes to `idmlite_app/capture.rs`.
+
 ## Key Features
 
 - Multi-connection downloads keep the total number of parts within the configured limit

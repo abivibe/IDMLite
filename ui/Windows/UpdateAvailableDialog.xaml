@@ -1,0 +1,101 @@
+<Window x:Class="IDMLite.Windows.UpdateAvailableDialog"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        FontSize="13" UseLayoutRounding="True"
+        Title="{DynamicResource Str_UpdateTitle}"
+        Height="270" Width="450"
+        WindowStartupLocation="CenterOwner"
+        WindowStyle="None"
+        ResizeMode="NoResize"
+        ShowInTaskbar="True"
+        Background="{DynamicResource WindowBgBrush}">
+
+    <WindowChrome.WindowChrome>
+        <WindowChrome CaptionHeight="38" ResizeBorderThickness="0" GlassFrameThickness="0" CornerRadius="12" UseAeroCaptionButtons="False"/>
+    </WindowChrome.WindowChrome>
+
+    <Border Background="{DynamicResource PanelBgBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" SnapsToDevicePixels="True">
+        <Grid>
+            <Grid.RowDefinitions>
+                <RowDefinition Height="40"/>
+                <RowDefinition Height="*"/>
+                <RowDefinition Height="Auto"/>
+            </Grid.RowDefinitions>
+
+            <!-- Custom Dark Title Bar -->
+            <Border Grid.Row="0" Background="{DynamicResource SidebarBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,0,0,1" Padding="14,0,6,0">
+                <Grid>
+                    <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                        <Viewbox Width="16" Height="16" Margin="0,0,9,0" VerticalAlignment="Center">
+                            <Canvas Width="24" Height="24">
+                                <Path Data="M12,3 L12,15 M7,10.5 L12,15.5 L17,10.5"
+                                      Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.2"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                                <Path Data="M4,17 L4,19.5 C4,20.3 4.7,21 5.5,21 L18.5,21 C19.3,21 20,20.3 20,19.5 L20,17"
+                                      Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.2"
+                                      StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                            </Canvas>
+                        </Viewbox>
+                        <TextBlock Text="{DynamicResource Str_UpdateTitle}" FontSize="13" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" VerticalAlignment="Center"/>
+                    </StackPanel>
+
+                    <Button HorizontalAlignment="Right" Style="{DynamicResource WindowCloseButtonStyle}" IsCancel="True" Click="BtnLater_Click">
+                        <Path Data="M0.5,0.5 L9.5,9.5 M9.5,0.5 L0.5,9.5" Stroke="{Binding Foreground, RelativeSource={RelativeSource AncestorType=Button}}" StrokeThickness="1.3" StrokeStartLineCap="Round"/>
+                    </Button>
+                </Grid>
+            </Border>
+
+            <!-- Content Body -->
+            <Grid Grid.Row="1" Margin="24,20,24,16">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto"/>
+                    <ColumnDefinition Width="*"/>
+                </Grid.ColumnDefinitions>
+
+                <!-- Emerald Update Icon Badge -->
+                <Border Grid.Column="0" Width="46" Height="46" CornerRadius="12"
+                        Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                        VerticalAlignment="Top" Margin="0,2,16,0">
+                    <Viewbox Width="22" Height="22" HorizontalAlignment="Center" VerticalAlignment="Center">
+                        <Canvas Width="24" Height="24">
+                            <Path Data="M12,3 L12,15 M7,10.5 L12,15.5 L17,10.5"
+                                  Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.2"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round" StrokeLineJoin="Round"/>
+                            <Path Data="M4,17 L4,19.5 C4,20.3 4.7,21 5.5,21 L18.5,21 C19.3,21 20,20.3 20,19.5 L20,17"
+                                  Stroke="{DynamicResource AccentBrush}" StrokeThickness="2.2"
+                                  StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
+                        </Canvas>
+                    </Viewbox>
+                </Border>
+
+                <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                    <TextBlock Text="{DynamicResource Str_UpdateHeading}" FontSize="15.5" FontWeight="Bold" Foreground="{DynamicResource TextBrush}" TextWrapping="Wrap"/>
+
+                    <!-- Version Transition Pill -->
+                    <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1"
+                            CornerRadius="6" Padding="10,4" HorizontalAlignment="Left" Margin="0,10,0,10">
+                        <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
+                            <TextBlock x:Name="TxtCurrentVer" Text="v1.0.4" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" FontWeight="Medium"/>
+                            <TextBlock Text="  →  " FontSize="12" Foreground="{DynamicResource TextMutedBrush}"/>
+                            <TextBlock x:Name="TxtLatestVer" Text="v1.0.4" FontSize="12" Foreground="{DynamicResource AccentBrush}" FontWeight="Bold"/>
+                        </StackPanel>
+                    </Border>
+
+                    <TextBlock x:Name="TxtQuestion" TextWrapping="Wrap" FontSize="12.5" Foreground="{DynamicResource TextSecondaryBrush}" LineHeight="19"/>
+                </StackPanel>
+            </Grid>
+
+            <!-- Action Footer -->
+            <Border Grid.Row="2" Background="{DynamicResource SidebarBgBrush}" BorderBrush="{DynamicResource BorderSubtleBrush}" BorderThickness="0,1,0,0" Padding="20,13">
+                <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="BtnUpdateNow" Style="{DynamicResource PrimaryAccentButtonStyle}" MinWidth="112" Height="35" Margin="0,0,10,0"
+                            Click="BtnUpdateNow_Click" IsDefault="True">
+                        <TextBlock Text="{DynamicResource Str_UpdateNow}" Foreground="{DynamicResource PrimaryActionTextBrush}" FontWeight="Bold" FontSize="12.5"/>
+                    </Button>
+                    <Button x:Name="BtnLater" Content="{DynamicResource Str_UpdateLater}" MinWidth="96" Height="35"
+                            Click="BtnLater_Click" IsCancel="True"/>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Border>
+</Window>

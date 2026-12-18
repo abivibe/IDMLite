@@ -7,7 +7,7 @@ $expected = [IO.Path]::GetFullPath((Join-Path $root 'installer\pack_extension'))
 if ([IO.Path]::GetFullPath($stage) -ne $expected) { throw 'Unsafe extension staging path' }
 if (Test-Path -LiteralPath $stage) { Remove-Item -LiteralPath $stage -Recurse -Force }
 New-Item -ItemType Directory -Path $stage -Force | Out-Null
-foreach ($file in @('manifest.json','background.js','content.js','content.css','popup.html','popup.js','popup.css','icons')) {
+foreach ($file in @('manifest.json','capture.js','background.js','content.js','content.css','popup.html','popup.js','popup.css','icons')) {
     Copy-Item -LiteralPath (Join-Path $root "extension\$file") -Destination $stage -Recurse -Force
 }
 $generated = "$stage.crx"

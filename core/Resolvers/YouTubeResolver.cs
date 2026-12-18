@@ -7,7 +7,7 @@ namespace IDMLite.Core.Resolvers;
 
 public class YouTubeResolver : ILinkResolver
 {
-    private static readonly HttpClient HttpClient = new()
+    private static readonly HttpClient HttpClient = new(new RustResolverHandler())
     {
         Timeout = TimeSpan.FromSeconds(5)
     };
@@ -46,7 +46,7 @@ public class YouTubeResolver : ILinkResolver
                 StreamType = isAudioStream ? "audio" : "video",
                 Title = isAudioStream ? "Tek Parça Ses (HQ Audio)" : "Tek Parça Video (MP4 HD)",
                 Format = isAudioStream ? "mp3" : "mp4",
-                Quality = isAudioStream ? "HQ Audio (320 kbps)" : "1080p / 720p HD",
+                Quality = isAudioStream ? "HQ Audio (320 kbps)" : "Best available",
                 Url = cleanStreamUrl,
                 SuggestedFileName = directResult.SuggestedFileName,
                 FileSize = clen,
@@ -137,7 +137,7 @@ public class YouTubeResolver : ILinkResolver
 
 
         string? directVideoUrl = null;
-        string directVideoQuality = "720p / 1080p HD";
+        string directVideoQuality = "Best available";
         long? directVideoSize = null;
         string? directAudioUrl = null;
         string directAudioQuality = "HQ Audio (320 kbps)";

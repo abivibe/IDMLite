@@ -202,8 +202,8 @@ Assert(!cleanedYtUrl.Contains("range="), "CleanGoogleVideoPlaybackUrl strips chu
 
 // 8. Test TikTok, Twitter, Instagram, and CustomPlayer Resolvers
 Console.WriteLine("\n--- Testing Social & Custom Player Resolvers ---");
-Assert(DartEngineHelper.CanResolve("https://www.tiktok.com/@scout2015/video/6718335390845095173"), "TikTok standard URL recognized");
-Assert(DartEngineHelper.CanResolve("https://vm.tiktok.com/ZM8xy1234/"), "TikTok short URL recognized");
+Assert(RustEngineHelper.CanResolve("https://www.tiktok.com/@scout2015/video/6718335390845095173"), "TikTok standard URL recognized");
+Assert(RustEngineHelper.CanResolve("https://vm.tiktok.com/ZM8xy1234/"), "TikTok short URL recognized");
 
 var twitterResolver = new TwitterResolver();
 Assert(twitterResolver.CanResolve("https://twitter.com/NASA/status/1234567890"), "Twitter URL recognized");
@@ -391,26 +391,26 @@ var hlsTwitter = new HlsDownloader("https://video.twimg.com/ext_tw_video/123/pu/
 Assert(hlsTwitter.DestinationPath.EndsWith(".mp4"), "Twitter HLS destination forced to .mp4 container");
 Assert(hlsTwitter.FinalDestinationPath.EndsWith(".mp4"), "Twitter HLS final destination is .mp4");
 
-// 18. Test Dart Social Media Engine
-Console.WriteLine("\n--- Testing Dart Social Engine ---");
-Assert(DartEngineHelper.CanResolve("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), "DartEngineHelper recognizes YouTube");
-Assert(DartEngineHelper.CanResolve("https://www.instagram.com/reel/C7-X59yv123/"), "DartEngineHelper recognizes Instagram");
-Assert(DartEngineHelper.CanResolve("https://x.com/user/status/1234567890"), "DartEngineHelper recognizes X (Twitter)");
-Assert(DartEngineHelper.CanResolve("https://www.tiktok.com/@user/video/1234567890"), "DartEngineHelper recognizes TikTok");
+// 18. Test Rust Social Media Engine
+Console.WriteLine("\n--- Testing Rust Social Engine ---");
+Assert(RustEngineHelper.CanResolve("https://www.youtube.com/watch?v=dQw4w9WgXcQ"), "RustEngineHelper recognizes YouTube");
+Assert(RustEngineHelper.CanResolve("https://www.instagram.com/reel/C7-X59yv123/"), "RustEngineHelper recognizes Instagram");
+Assert(RustEngineHelper.CanResolve("https://x.com/user/status/1234567890"), "RustEngineHelper recognizes X (Twitter)");
+Assert(RustEngineHelper.CanResolve("https://www.tiktok.com/@user/video/1234567890"), "RustEngineHelper recognizes TikTok");
 
 
-string? enginePath = DartEngineHelper.FindEnginePath();
-Assert(!string.IsNullOrEmpty(enginePath), $"Dart engine executable discovered: {enginePath}");
+string? enginePath = RustEngineHelper.FindEnginePath();
+Assert(!string.IsNullOrEmpty(enginePath), $"Rust engine executable discovered: {enginePath}");
 
-Console.WriteLine("Probing YouTube URL live via Dart Engine (YouTubeExplode)...");
-var dartProbe = DartEngineHelper.ProbeAsync("https://www.youtube.com/watch?v=dQw4w9WgXcQ").GetAwaiter().GetResult();
-Assert(dartProbe != null, "DartEngineHelper probed YouTube successfully");
-if (dartProbe != null)
+Console.WriteLine("Probing YouTube URL live via Rust Engine (Tydle)...");
+var rustProbe = RustEngineHelper.ProbeAsync("https://www.youtube.com/watch?v=dQw4w9WgXcQ").GetAwaiter().GetResult();
+Assert(rustProbe != null, "RustEngineHelper probed YouTube successfully");
+if (rustProbe != null)
 {
-    Assert(dartProbe.IsSuccess, "Dart probe success is true");
-    Assert(dartProbe.FileSize.HasValue && dartProbe.FileSize.Value > 0, $"Dart probe extracted exact byte size: {dartProbe.FileSize} bytes");
-    Assert(dartProbe.SuggestedFileName.EndsWith(".mp4"), $"Dart probe suggested filename is .mp4: {dartProbe.SuggestedFileName}");
-    Assert(dartProbe.Streams.Count > 0, $"Dart probe returned {dartProbe.Streams.Count} streams");
+    Assert(rustProbe.IsSuccess, "Rust probe success is true");
+    Assert(rustProbe.FileSize.HasValue && rustProbe.FileSize.Value > 0, $"Rust probe extracted exact byte size: {rustProbe.FileSize} bytes");
+    Assert(rustProbe.SuggestedFileName.EndsWith(".mp4"), $"Rust probe suggested filename is .mp4: {rustProbe.SuggestedFileName}");
+    Assert(rustProbe.Streams.Count > 0, $"Rust probe returned {rustProbe.Streams.Count} streams");
 }
 
 // 19. Test WPF Dialogs Instantiation (Headless)
@@ -759,7 +759,7 @@ string igResolverCs = File.ReadAllText(Path.Combine(repoRoot, "core", "Resolvers
 Assert(linkMgrCs.Contains("igResolver.ResolveWithCookiesAsync") &&
        igResolverCs.Contains("TryGetCachedResult") &&
        igResolverCs.Contains("FetchEmbedCaptionedAsync"),
-    "LinkResolverManager bypasses slow 15s DartEngineHelper on Instagram and calls parallel cached InstagramResolver directly");
+    "LinkResolverManager bypasses slow 15s RustEngineHelper on Instagram and calls parallel cached InstagramResolver directly");
 
 Console.WriteLine("\n--- Testing Specific Instagram Reel DeoCD4BNvUV & DepG695taRq ---");
 var igResTest = await new InstagramResolver().ResolveAsync("https://www.instagram.com/reels/DeoCD4BNvUV/");

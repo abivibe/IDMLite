@@ -11,14 +11,16 @@ public static class MediaUrl
         domains.Any(d => uri.Host.Equals(d, StringComparison.OrdinalIgnoreCase) ||
                          uri.Host.EndsWith("." + d, StringComparison.OrdinalIgnoreCase));
 
-    public static bool IsSocialPage(string? url)
+    private static int Kind(string? url) =>
+        string.IsNullOrWhiteSpace(url) || url.Contains('\0') ? 0 : RustEngine.media_kind(url);
+
+    public static bool IsSocialPage(string? url) => (Kind(url) & 255) != 0;
+    public static bool IsSocialCdnUrl(string? url) => (Kind(url) >> 8) != 0;
+
+    public static string RecoverSocialPageUrl(string url, string? referer)
     {
-        if (!Uri.TryCreate(url, UriKind.Absolute, out var uri)) return false;
-        string path = uri.AbsolutePath;
-        if (HasHost(url, "youtu.be")) return path.Length > 1;
-        if (HasHost(url, "youtube.com")) return path == "/watch" || path.StartsWith("/shorts/") || path.StartsWith("/embed/") || path.StartsWith("/live/");
-        if (HasHost(url, "instagram.com")) return System.Text.RegularExpressions.Regex.IsMatch(path, @"/(p|reel|reels|tv)/", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        if (HasHost(url, "x.com", "twitter.com")) return path.Contains("/status/", StringComparison.OrdinalIgnoreCase);
-        return HasHost(url, "tiktok.com");
+        if (string.IsNullOrWhiteSpace(url) || string.IsNullOrWhiteSpace(referer) ||
+            url.Contains('\0') || referer.Contains('\0')) return url;
+        return RustEngine.recover_page(url, referer) != 0 ? referer : url;
     }
 }

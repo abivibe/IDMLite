@@ -64,7 +64,8 @@ public class DownloadItemViewModel : INotifyPropertyChanged
         }
     }
 
-    public string ProgressPercentText => _task.ProgressPercentage >= 99.95 || _task.Status == DownloadStatus.Completed
+    private AppLogic.Display DisplayFlags => AppLogic.row_flags(Status, ProgressPercentage);
+    public string ProgressPercentText => DisplayFlags.HasFlag(AppLogic.Display.Complete)
         ? "%100"
         : $"%{_task.ProgressPercentage:0.#}";
 
@@ -125,7 +126,7 @@ public class DownloadItemViewModel : INotifyPropertyChanged
     {
         get
         {
-            if (_task.Status != DownloadStatus.Downloading && _task.Status != DownloadStatus.Assembling)
+            if (!DisplayFlags.HasFlag(AppLogic.Display.Speed))
                 return "-";
             if (!IsSingleFile) return $"{FormatBytes((long)_task.SpeedBytesPerSec)}/s";
             return $"{(_task.SpeedBytesPerSec / (1024.0 * 1024.0)):0.00} MB/s";
@@ -136,7 +137,7 @@ public class DownloadItemViewModel : INotifyPropertyChanged
     {
         get
         {
-            if (_task.Status != DownloadStatus.Downloading || !_task.TimeRemaining.HasValue)
+            if (!DisplayFlags.HasFlag(AppLogic.Display.Remaining) || !_task.TimeRemaining.HasValue)
                 return "-";
 
             var t = _task.TimeRemaining.Value;
@@ -196,13 +197,8 @@ public class DownloadItemViewModel : INotifyPropertyChanged
     {
         if (bytes <= 0) return "0 B";
         string[] suffixes = { "B", "KB", "MB", "GB", "TB" };
-        int i = 0;
-        double d = bytes;
-        while (d >= 1024 && i < suffixes.Length - 1)
-        {
-            d /= 1024;
-            i++;
-        }
+        int i = AppLogic.byte_unit(bytes);
+        double d = bytes / (double)(1L << (10 * i));
         return $"{d:0.##} {suffixes[i]}";
     }
 

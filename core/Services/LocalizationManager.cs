@@ -242,7 +242,24 @@ public class LocalizationManager
             ["Str_BrowserConnectedFmt"] = "Tarayıcı Köprüsü: Bağlı (Port {0})",
             ["Str_TotalSpeedClean"] = "Toplam Hız:",
             ["Str_ResumeClean"] = "Devam Ettir",
-            ["Str_PauseClean"] = "Duraklat"
+            ["Str_PauseClean"] = "Duraklat",
+            ["Str_UpdateTitle"] = "Yeni Güncelleme Mevcut",
+            ["Str_UpdateHeading"] = "IDMLite için yeni bir güncelleme hazır",
+            ["Str_UpdateQuestion"] = "IDMLite v{0} sürümü yayınlandı (mevcut sürüm: v{1}). Şimdi güncellemek ister misiniz?",
+            ["Str_UpdateNow"] = "Güncelle",
+            ["Str_UpdateLater"] = "Daha Sonra",
+            ["Str_UpdaterWindowTitle"] = "IDMLite Güncelleyici",
+            ["Str_UpdaterChecking"] = "Güncellemeler kontrol ediliyor...",
+            ["Str_UpdaterClosing"] = "IDMLite süreçleri kapatılıyor...",
+            ["Str_UpdaterDownloading"] = "Güncelleme indiriliyor... %{0}",
+            ["Str_UpdaterVerifying"] = "Kurulum dosyası doğrulanıyor...",
+            ["Str_UpdaterInstalling"] = "Yeni sürüm sessiz olarak kuruluyor...",
+            ["Str_UpdaterCompletedTitle"] = "Güncelleme tamamlandı!",
+            ["Str_UpdaterCompletedBody"] = "Lütfen tarayıcı uzantısını da yeni sürümüyle güncellemeyi unutmayın.",
+            ["Str_UpdaterOk"] = "Tamam",
+            ["Str_UpdaterUpToDate"] = "IDMLite zaten en güncel sürümde.",
+            ["Str_UpdaterFailed"] = "Güncelleme başarısız oldu: {0}",
+            ["Str_CheckForUpdates"] = "Güncellemeleri Kontrol Et"
         };
 
         // 2. English (en)
@@ -410,7 +427,24 @@ public class LocalizationManager
             ["Str_BrowserConnectedFmt"] = "Browser Bridge: Connected (Port {0})",
             ["Str_TotalSpeedClean"] = "Total Speed:",
             ["Str_ResumeClean"] = "Resume",
-            ["Str_PauseClean"] = "Pause"
+            ["Str_PauseClean"] = "Pause",
+            ["Str_UpdateTitle"] = "Update Available",
+            ["Str_UpdateHeading"] = "A new update is ready for IDMLite",
+            ["Str_UpdateQuestion"] = "IDMLite v{0} is available (current version: v{1}). Would you like to update now?",
+            ["Str_UpdateNow"] = "Update Now",
+            ["Str_UpdateLater"] = "Later",
+            ["Str_UpdaterWindowTitle"] = "IDMLite Updater",
+            ["Str_UpdaterChecking"] = "Checking for updates...",
+            ["Str_UpdaterClosing"] = "Closing IDMLite processes...",
+            ["Str_UpdaterDownloading"] = "Downloading update... {0}%",
+            ["Str_UpdaterVerifying"] = "Verifying installer integrity...",
+            ["Str_UpdaterInstalling"] = "Installing new version silently...",
+            ["Str_UpdaterCompletedTitle"] = "Update completed!",
+            ["Str_UpdaterCompletedBody"] = "Please remember to also update the browser extension to the new version.",
+            ["Str_UpdaterOk"] = "OK",
+            ["Str_UpdaterUpToDate"] = "IDMLite is already up to date.",
+            ["Str_UpdaterFailed"] = "Update failed: {0}",
+            ["Str_CheckForUpdates"] = "Check for Updates"
         };
 
         // 3. Deutsch (de)

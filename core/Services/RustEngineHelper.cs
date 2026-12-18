@@ -5,7 +5,7 @@ using IDMLite.Core.Resolvers;
 
 namespace IDMLite.Core.Services;
 
-public class DartMediaStreamDto
+public class RustMediaStreamDto
 {
     public string StreamType { get; set; } = "video";
     public string Title { get; set; } = "";
@@ -17,7 +17,7 @@ public class DartMediaStreamDto
     public bool IsAudioOnly { get; set; }
 }
 
-public class DartProbeResultDto
+public class RustProbeResultDto
 {
     public bool Success { get; set; }
     public string OriginalUrl { get; set; } = "";
@@ -29,11 +29,11 @@ public class DartProbeResultDto
     public string Quality { get; set; } = "";
     public string Format { get; set; } = "mp4";
     public string Provider { get; set; } = "";
-    public List<DartMediaStreamDto> Streams { get; set; } = new();
+    public List<RustMediaStreamDto> Streams { get; set; } = new();
     public string? ErrorMessage { get; set; }
 }
 
-public class DartProgressDto
+public class RustProgressDto
 {
     public string Type { get; set; } = "";
     public long DownloadedBytes { get; set; }
@@ -43,22 +43,19 @@ public class DartProgressDto
     public string Status { get; set; } = "";
 }
 
-public static class DartEngineHelper
+public static class RustEngineHelper
 {
     public static string? FindEnginePath()
     {
-        var directory = new DirectoryInfo(AppContext.BaseDirectory);
-        for (int depth = 0; directory != null && depth < 7; depth++, directory = directory.Parent)
-            foreach (string candidate in new[] { Path.Combine(directory.FullName, "idm_social_engine.exe"), Path.Combine(directory.FullName, "ui", "idm_social_engine.exe") })
-                if (File.Exists(candidate)) return candidate;
-        return null;
+        string path = Path.Combine(AppContext.BaseDirectory, "idm_social_engine.exe");
+        return File.Exists(path) ? path : null;
     }
     public static bool IsAvailable => FindEnginePath() != null;
     public static bool CanResolve(string url) => MediaUrl.IsSocialPage(url);
     private static ProcessStartInfo CreateProcess(IEnumerable<string> args)
     {
         var start = new ProcessStartInfo {
-            FileName = FindEnginePath() ?? throw new FileNotFoundException("Dart sosyal medya motoru bulunamadı."),
+            FileName = FindEnginePath() ?? throw new FileNotFoundException("Rust sosyal medya motoru bulunamadı."),
             UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden,
             RedirectStandardOutput = true, RedirectStandardError = true,
             StandardOutputEncoding = System.Text.Encoding.UTF8, StandardErrorEncoding = System.Text.Encoding.UTF8
@@ -80,7 +77,7 @@ public static class DartEngineHelper
             var output = process.StandardOutput.ReadToEndAsync(timeout.Token);
             var error = process.StandardError.ReadToEndAsync(timeout.Token);
             await Task.WhenAll(output, error, process.WaitForExitAsync(timeout.Token)).ConfigureAwait(false);
-            var dto = JsonSerializer.Deserialize<DartProbeResultDto>(await output, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+            var dto = JsonSerializer.Deserialize<RustProbeResultDto>(await output, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
             if (process.ExitCode != 0 || dto?.Success != true) return null;
             var result = new ResolvedLinkResult { OriginalUrl = url, DirectUrl = dto.DirectUrl,
                 SuggestedFileName = dto.SuggestedFileName, FileSize = dto.FileSize, IsSuccess = true };
@@ -93,15 +90,8 @@ public static class DartEngineHelper
         catch { return null; }
         finally { Kill(process); }
     }
-    public static Task<bool> DownloadWithTurboRangeAsync(string url, string destinationPath, long? totalBytes,
-        IProgress<DartProgressDto>? progressCallback, CancellationToken ct = default)
-    {
-        var args = new List<string> { "download", url, destinationPath, "--threads", "8" };
-        if (totalBytes > 0) { args.Add("--size"); args.Add(totalBytes.Value.ToString(System.Globalization.CultureInfo.InvariantCulture)); }
-        return DownloadAsync(args, destinationPath, progressCallback, ct);
-    }
     public static Task<bool> DownloadYouTubeAsync(string url, string destinationPath, string? ffmpegPath,
-        IProgress<DartProgressDto>? progressCallback, CancellationToken ct = default, long speedLimit = 0)
+        IProgress<RustProgressDto>? progressCallback, CancellationToken ct = default, long speedLimit = 0)
     {
         var args = new List<string> { "yt-download", url, destinationPath };
         if (speedLimit > 0)
@@ -113,7 +103,7 @@ public static class DartEngineHelper
         return DownloadAsync(args, destinationPath, progressCallback, ct, reportFailure: true);
     }
     private static async Task<bool> DownloadAsync(IEnumerable<string> args, string destinationPath,
-        IProgress<DartProgressDto>? progressCallback, CancellationToken ct, bool reportFailure = false)
+        IProgress<RustProgressDto>? progressCallback, CancellationToken ct, bool reportFailure = false)
     {
         if (!IsAvailable) return false;
         using var process = new Process { StartInfo = CreateProcess(args) };
@@ -126,7 +116,7 @@ public static class DartEngineHelper
             {
                 if (!line.StartsWith('{')) continue;
                 try {
-                    var progress = JsonSerializer.Deserialize<DartProgressDto>(line, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
+                    var progress = JsonSerializer.Deserialize<RustProgressDto>(line, new JsonSerializerOptions { PropertyNameCaseInsensitive = true });
                     if (progress != null && progress.Type == "progress") progressCallback?.Report(progress);
                 } catch (JsonException) { }
             }

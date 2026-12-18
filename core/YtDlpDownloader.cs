@@ -6,14 +6,6 @@ namespace IDMLite.Core;
 
 public class YtDlpDownloader : IDisposable
 {
-    private static readonly Regex ProgressRegex = new(
-        @"\[download\]\s+(\d+(?:\.\d+)?)%\s+of\s+(?:~\s*)?(\d+(?:\.\d+)?)\s*([A-Za-z]+)(?:\s+at\s+(\d+(?:\.\d+)?)\s*([A-Za-z]+)\/s)?(?:\s+ETA\s+(\d{2}:\d{2}(?::\d{2})?))?",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
-    private static readonly Regex CompletedSizeRegex = new(
-        @"\[download\]\s+100%\s+of\s+(\d+(?:\.\d+)?)\s*([A-Za-z]+)",
-        RegexOptions.Compiled | RegexOptions.IgnoreCase);
-
     public string Url { get; }
     public string DestinationPath { get; }
     public string ActiveEngine { get; private set; } = "";
@@ -86,188 +78,314 @@ public class YtDlpDownloader : IDisposable
             }
 
             bool isYouTube = MediaUrl.HasHost(Url, "youtube.com", "youtu.be");
+            bool isSocialNative = MediaUrl.IsSocialPage(Url);
 
             bool isAudioOnly = DestinationPath.EndsWith(".mp3", StringComparison.OrdinalIgnoreCase) ||
-                               DestinationPath.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase);
+                               DestinationPath.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase) ||
+                               DestinationPath.EndsWith(".mp3.IDMLDownload", StringComparison.OrdinalIgnoreCase) ||
+                               DestinationPath.EndsWith(".m4a.IDMLDownload", StringComparison.OrdinalIgnoreCase);
 
-            bool downloaded = false;
-            ActiveEngine = "yt-dlp";
-            // Arguments for reliable high-speed download with auto video+audio merge and true MP4 container
-            var argsList = new List<string>
-            {
-                "--newline",
-                "--no-colors",
-                "--no-playlist",
-                "--continue",
-                "--no-overwrites",
-                "--retries", "3",
-                "--fragment-retries", "3",
-                "--abort-on-unavailable-fragments",
-                "--retry-sleep", FormattableString.Invariant($"http:exp={1 + Random.Shared.NextDouble():0.00}:8"),
-                "--retry-sleep", "fragment:exp=1:8",
-                "--socket-timeout", "25",
-                "--buffer-size", "1024K"
-            };
-            if (SpeedLimitBytesPerSecond > 0)
-            {
-                argsList.Add("--hls-prefer-native");
-                argsList.Add("--limit-rate");
-                argsList.Add(SpeedLimitBytesPerSecond.ToString(System.Globalization.CultureInfo.InvariantCulture));
-            }
-            argsList.Add("--concurrent-fragments");
-            argsList.Add((SpeedLimitBytesPerSecond > 0 ? 1 : Math.Clamp(FragmentConcurrency, 1, 16)).ToString(System.Globalization.CultureInfo.InvariantCulture));
-
-
+            bool usesIdmlSuffix = DestinationPath.EndsWith(".IDMLDownload", StringComparison.OrdinalIgnoreCase);
+            string targetMediaExt = isAudioOnly
+                ? (DestinationPath.Contains(".m4a", StringComparison.OrdinalIgnoreCase) ? ".m4a" : ".mp3")
+                : ".mp4";
+            string ytDlpOutPath = usesIdmlSuffix
+                ? DestinationPath + targetMediaExt
+                : DestinationPath;
 
             if (string.IsNullOrEmpty(ffmpegPath))
                 throw new InvalidOperationException(YtDlpFailure.Message("ffmpeg_missing"));
 
-            if (isAudioOnly)
+            bool downloaded = false;
+            ActiveEngine = "yt-dlp";
+            AppLogger.Info("VIDEO", $"YtDlpDownloader start | Url='{AppLogger.SanitizeUrl(Url)}' | Dest='{Path.GetFileName(DestinationPath)}' | AudioOnly={isAudioOnly}");
+
+            async Task<(int ExitCode, string? LastError)> RunYtDlpOnceAsync(string? cookiesForRun, bool relaxedFallback = false)
             {
-                string audioFmt = DestinationPath.EndsWith(".m4a", StringComparison.OrdinalIgnoreCase) ? "m4a" : "mp3";
-                argsList.Add("-f");
-                argsList.Add("bestaudio[ext=m4a]/bestaudio/best");
-                argsList.Add("-x");
-                argsList.Add("--audio-format");
-                argsList.Add(audioFmt);
-                argsList.Add("--audio-quality");
-                argsList.Add("0");
-            }
-            else
-            {
-                argsList.Add("-f");
-                argsList.Add(YtDlpInvocation.VideoSelector);
-                argsList.Add("--merge-output-format");
-                argsList.Add("mp4");
-                argsList.Add("--remux-video");
-                argsList.Add("mp4");
-            }
-
-            if (!string.IsNullOrEmpty(ffmpegPath))
-            {
-                // If ffmpegPath is a file or folder, supply it
-                string ffmpegArg = File.Exists(ffmpegPath) ? Path.GetDirectoryName(ffmpegPath)! : ffmpegPath;
-                argsList.Add("--ffmpeg-location");
-                argsList.Add(ffmpegArg);
-            }
-
-            if (!string.IsNullOrWhiteSpace(Referer)) { argsList.Add("--referer"); argsList.Add(Referer); }
-            if (!string.IsNullOrWhiteSpace(UserAgent)) { argsList.Add("--user-agent"); argsList.Add(UserAgent); }
-            argsList.Add("-o");
-            // Escape yt-dlp template markers in user-selected filenames.
-            argsList.Add(DestinationPath.Replace("%", "%%"));
-            argsList.Add("--");
-            argsList.Add(Url);
-
-            var psi = new ProcessStartInfo
-            {
-                FileName = ytdlpPath,
-                CreateNoWindow = true,
-                UseShellExecute = false,
-                WindowStyle = ProcessWindowStyle.Hidden,
-                RedirectStandardOutput = true,
-                RedirectStandardError = true,
-                StandardOutputEncoding = System.Text.Encoding.UTF8,
-                StandardErrorEncoding = System.Text.Encoding.UTF8
-            };
-
-            using var invocation = new YtDlpInvocation(psi, Url, Cookies);
-            foreach (string arg in argsList) psi.ArgumentList.Add(arg);
-            using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
-            _process = process;
-
-
-            SetStatus(DownloadStatus.Downloading);
-
-            string? lastErrorDetails = null;
-
-            using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            var idleLimit = TimeSpan.FromMinutes(5);
-            idle.CancelAfter(idleLimit);
-            _process.OutputDataReceived += (s, e) =>
-            {
-                if (!string.IsNullOrWhiteSpace(e.Data))
+                if (relaxedFallback)
                 {
-                    if (e.Data.Contains("ERROR:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        lastErrorDetails = e.Data.Trim();
-                    }
-                    idle.CancelAfter(idleLimit);
-                    ParseYtDlpOutput(e.Data);
+                    try { if (File.Exists(ytDlpOutPath) && new FileInfo(ytDlpOutPath).Length == 0) File.Delete(ytDlpOutPath); } catch { }
                 }
-            };
 
-            _process.ErrorDataReceived += (s, e) =>
-            {
-                if (!string.IsNullOrWhiteSpace(e.Data))
+                var argsList = new List<string>
                 {
-                    if (e.Data.Contains("ERROR:", StringComparison.OrdinalIgnoreCase))
-                    {
-                        lastErrorDetails = e.Data.Trim();
-                    }
-                    idle.CancelAfter(idleLimit);
-                    ParseYtDlpOutput(e.Data);
+                    "--newline",
+                    "--no-colors",
+                    "--no-playlist",
+                    "--continue",
+                    relaxedFallback ? "--force-overwrites" : "--no-overwrites",
+                    "--retries", "8",
+                    "--fragment-retries", "8",
+                    "--retry-sleep", FormattableString.Invariant($"http:exp={1 + Random.Shared.NextDouble():0.00}:10"),
+                    "--retry-sleep", "fragment:exp=1:10",
+                    "--socket-timeout", "30",
+                    "--buffer-size", "1024K"
+                };
+                if (SpeedLimitBytesPerSecond > 0)
+                {
+                    argsList.Add("--hls-prefer-native");
+                    argsList.Add("--limit-rate");
+                    argsList.Add(SpeedLimitBytesPerSecond.ToString(System.Globalization.CultureInfo.InvariantCulture));
                 }
-            };
+                argsList.Add("--concurrent-fragments");
+                argsList.Add((SpeedLimitBytesPerSecond > 0 ? 1 : Math.Clamp(FragmentConcurrency, 1, 16)).ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-            ct.ThrowIfCancellationRequested();
-            _process.Start();
-            _process.BeginOutputReadLine();
-            _process.BeginErrorReadLine();
+                if (isAudioOnly)
+                {
+                    string audioFmt = targetMediaExt.TrimStart('.');
+                    argsList.Add("-f");
+                    argsList.Add("bestaudio[ext=m4a]/bestaudio/best");
+                    argsList.Add("-x");
+                    argsList.Add("--audio-format");
+                    argsList.Add(audioFmt);
+                    argsList.Add("--audio-quality");
+                    argsList.Add("0");
+                }
+                else if (relaxedFallback)
+                {
+                    // Universal resilient selector without forcing mp4 remux inside yt-dlp;
+                    // UniversalVideoDownloader.EnsurePlayableMp4ContainerAsync will convert cleanly afterward.
+                    argsList.Add("-f");
+                    argsList.Add("bv*+ba/b");
+                }
+                else
+                {
+                    argsList.Add("-f");
+                    argsList.Add(YtDlpInvocation.GetVideoSelector(Url));
+                    argsList.Add("--merge-output-format");
+                    argsList.Add("mp4");
+                    argsList.Add("--remux-video");
+                    argsList.Add("mp4");
+                }
 
-            try { await process.WaitForExitAsync(idle.Token).ConfigureAwait(false); }
-            catch (OperationCanceledException)
-            {
-                try { if (!process.HasExited) process.Kill(true); } catch { }
-                try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
+                if (!string.IsNullOrEmpty(ffmpegPath))
+                {
+                    string ffmpegArg = File.Exists(ffmpegPath) ? Path.GetDirectoryName(ffmpegPath)! : ffmpegPath;
+                    argsList.Add("--ffmpeg-location");
+                    argsList.Add(ffmpegArg);
+                }
+
+                // Never override extractor-specific User-Agent / Referer on native social platforms
+                // (YouTube tv/visionos, TikTok JS challenge UA, Facebook externalhit UA).
+                if (!isSocialNative)
+                {
+                    if (!string.IsNullOrWhiteSpace(Referer)) { argsList.Add("--referer"); argsList.Add(Referer); }
+                    if (!string.IsNullOrWhiteSpace(UserAgent)) { argsList.Add("--user-agent"); argsList.Add(UserAgent); }
+                }
+
+                argsList.Add("-o");
+                argsList.Add(ytDlpOutPath.Replace("%", "%%"));
+                argsList.Add("--");
+                argsList.Add(Url);
+
+                var psi = new ProcessStartInfo
+                {
+                    FileName = ytdlpPath,
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    WindowStyle = ProcessWindowStyle.Hidden,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = System.Text.Encoding.UTF8,
+                    StandardErrorEncoding = System.Text.Encoding.UTF8
+                };
+
+                using var invocation = new YtDlpInvocation(psi, Url, cookiesForRun);
+                foreach (string arg in argsList) psi.ArgumentList.Add(arg);
+                using var process = new Process { StartInfo = psi, EnableRaisingEvents = true };
+                _process = process;
+
+                SetStatus(DownloadStatus.Downloading);
+                string? runLastError = null;
+
+                using var idle = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                var idleLimit = TimeSpan.FromMinutes(5);
+                idle.CancelAfter(idleLimit);
+                process.OutputDataReceived += (s, e) =>
+                {
+                    if (!string.IsNullOrWhiteSpace(e.Data))
+                    {
+                        if (e.Data.Contains("ERROR:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            runLastError = e.Data.Trim();
+                        }
+                        idle.CancelAfter(idleLimit);
+                        ParseYtDlpOutput(e.Data);
+                    }
+                };
+
+                process.ErrorDataReceived += (s, e) =>
+                {
+                    if (!string.IsNullOrWhiteSpace(e.Data))
+                    {
+                        if (e.Data.Contains("ERROR:", StringComparison.OrdinalIgnoreCase))
+                        {
+                            runLastError = e.Data.Trim();
+                        }
+                        idle.CancelAfter(idleLimit);
+                        ParseYtDlpOutput(e.Data);
+                    }
+                };
+
                 ct.ThrowIfCancellationRequested();
-                throw new TimeoutException("yt-dlp beş dakika boyunca ilerleme bildirmedi.");
-            }
-            ct.ThrowIfCancellationRequested();
+                process.Start();
+                process.BeginOutputReadLine();
+                process.BeginErrorReadLine();
 
-            if (_process.ExitCode != 0)
+                try { await process.WaitForExitAsync(idle.Token).ConfigureAwait(false); }
+                catch (OperationCanceledException)
+                {
+                    try { if (!process.HasExited) process.Kill(true); } catch { }
+                    try { await process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5)).ConfigureAwait(false); } catch { }
+                    ct.ThrowIfCancellationRequested();
+                    throw new TimeoutException("yt-dlp beş dakika boyunca ilerleme bildirmedi.");
+                }
+                ct.ThrowIfCancellationRequested();
+                return (process.ExitCode, runLastError);
+            }
+
+            // Route public MP4 transfers through the Rust worker. Authenticated
+            // jobs retain the existing scoped cookie jar and extractor workflow.
+            bool tryRust = isYouTube && !isAudioOnly && string.IsNullOrWhiteSpace(Cookies)
+                && RustEngineHelper.IsAvailable && !File.Exists(ytDlpOutPath + ".part");
+            if (tryRust)
+            {
+                ActiveEngine = "Rust";
+                try { downloaded = await DownloadYouTubeWithRustAsync(ytDlpOutPath, ffmpegPath, ct).ConfigureAwait(false); }
+                catch (OperationCanceledException) { throw; }
+                catch (Exception error) { AppLogger.Warn("VIDEO", $"Rust transfer failed: {error.Message}"); }
+            }
+            int exitCode = 0;
+            string? lastErrorDetails = null;
+            if (!downloaded)
+            {
+                ActiveEngine = "yt-dlp";
+                (exitCode, lastErrorDetails) = await RunYtDlpOnceAsync(Cookies).ConfigureAwait(false);
+            }
+
+            // If cookies caused auth/403/extractor failure (common on YouTube/TikTok with browser cookies),
+            // retry cleanly once without browser cookies.
+            if (exitCode != 0 && !string.IsNullOrWhiteSpace(Cookies))
+            {
+                AppLogger.Warn("VIDEO", $"yt-dlp failed with cookies (exit={exitCode}), retrying without cookies | Url='{AppLogger.SanitizeUrl(Url)}' | Err='{lastErrorDetails}'");
+                Trace.TraceWarning("YTDLP_RETRY_WITHOUT_COOKIES url={0} exitCode={1}", Url, exitCode);
+                (exitCode, lastErrorDetails) = await RunYtDlpOnceAsync(null).ConfigureAwait(false);
+            }
+
+            // If strict MP4 selector/remux failed (e.g. Opus-in-MP4 remux error or site-specific stream mismatch),
+            // retry once with universal selector bv*+ba/b and let FFmpeg remux/transcode cleanly afterwards.
+            if (exitCode != 0 && !isAudioOnly)
+            {
+                AppLogger.Warn("VIDEO", $"yt-dlp strict MP4 attempt failed (exit={exitCode}), retrying relaxed bv*+ba/b | Url='{AppLogger.SanitizeUrl(Url)}' | Err='{lastErrorDetails}'");
+                (exitCode, lastErrorDetails) = await RunYtDlpOnceAsync(null, relaxedFallback: true).ConfigureAwait(false);
+            }
+
+            if (exitCode != 0)
             {
                 var category = YtDlpFailure.Classify(lastErrorDetails);
-                Trace.TraceWarning("YTDLP_PROCESS_FAILED category={0} exitCode={1}", category, process.ExitCode);
-                if (isYouTube && (category is "extractor" or "outdated") && DartEngineHelper.IsAvailable)
+                AppLogger.Warn("VIDEO", $"yt-dlp process failed | Category={category} | Exit={exitCode} | Url='{AppLogger.SanitizeUrl(Url)}' | Err='{lastErrorDetails}'");
+                Trace.TraceWarning("YTDLP_PROCESS_FAILED category={0} exitCode={1}", category, exitCode);
+                if (isYouTube && !isAudioOnly && !tryRust && RustEngineHelper.IsAvailable)
                 {
-                    ActiveEngine = "YouTubeExplode";
-                    try { downloaded = await DownloadYouTubeWithDartAsync(ffmpegPath, ct).ConfigureAwait(false); }
+                    ActiveEngine = "Rust";
+                    AppLogger.Info("VIDEO", $"Trying Tydle Rust fallback | Url='{AppLogger.SanitizeUrl(Url)}'");
+                    try { downloaded = await DownloadYouTubeWithRustAsync(ytDlpOutPath, ffmpegPath, ct).ConfigureAwait(false); }
                     catch (OperationCanceledException) { throw; }
-                    catch (Exception) { Trace.TraceWarning("YOUTUBE_FALLBACK_FAILED"); }
+                    catch (Exception rustEx)
+                    {
+                        AppLogger.Warn("VIDEO", $"Tydle Rust fallback failed: {rustEx.Message}");
+                        Trace.TraceWarning("YOUTUBE_FALLBACK_FAILED");
+                    }
                 }
                 if (!downloaded)
                 {
-                    throw new InvalidOperationException($"{YtDlpFailure.Message(category)} (yt-dlp: {process.ExitCode})");
+                    throw new InvalidOperationException($"{YtDlpFailure.Message(category)} (yt-dlp: {exitCode})");
                 }
             }
 
             ct.ThrowIfCancellationRequested();
 
-            // If destination was created as .mp4 or original path
-            string finalPath = DestinationPath;
-            if (!File.Exists(finalPath))
+            // Locate the produced file (handles yt-dlp extension adjustments, .mkv/.webm fallback outputs, and .IDMLDownload staging)
+            string finalPath = ytDlpOutPath;
+            if (!File.Exists(finalPath) || new FileInfo(finalPath).Length == 0)
             {
-                // Check if yt-dlp produced an .mp4 file or appended .mp4
-                string altPath = Path.ChangeExtension(DestinationPath, ".mp4");
-                if (File.Exists(altPath))
+                foreach (string candidate in new[]
                 {
-                    finalPath = altPath;
-                }
-                else if (File.Exists(DestinationPath + ".mp4"))
+                    DestinationPath,
+                    Path.ChangeExtension(ytDlpOutPath, ".mp4"),
+                    ytDlpOutPath + ".mp4",
+                    Path.ChangeExtension(DestinationPath, ".mp4"),
+                    DestinationPath + ".mp4",
+                    Path.ChangeExtension(ytDlpOutPath, ".mkv"),
+                    ytDlpOutPath + ".mkv",
+                    Path.ChangeExtension(ytDlpOutPath, ".webm"),
+                    ytDlpOutPath + ".webm",
+                    Path.ChangeExtension(ytDlpOutPath, ".mov"),
+                    Path.ChangeExtension(ytDlpOutPath, ".flv"),
+                    Path.ChangeExtension(ytDlpOutPath, ".mp3"),
+                    Path.ChangeExtension(ytDlpOutPath, ".m4a")
+                })
                 {
-                    finalPath = DestinationPath + ".mp4";
+                    if (File.Exists(candidate) && new FileInfo(candidate).Length > 0)
+                    {
+                        finalPath = candidate;
+                        break;
+                    }
                 }
             }
 
-            if (File.Exists(finalPath) && finalPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase))
+            if (File.Exists(finalPath) && !isAudioOnly)
             {
+                if (!UniversalVideoDownloader.IsValidMp4Container(finalPath))
+                {
+                    try
+                    {
+                        AppLogger.Info("VIDEO", $"Remuxing non-MP4 container '{Path.GetFileName(finalPath)}' into playable MP4...");
+                        string mp4Target = finalPath.EndsWith(".mp4", StringComparison.OrdinalIgnoreCase)
+                            ? finalPath
+                            : Path.ChangeExtension(ytDlpOutPath, ".mp4");
+                        await UniversalVideoDownloader.EnsurePlayableMp4ContainerAsync(finalPath, mp4Target, ct).ConfigureAwait(false);
+                        if (!string.Equals(finalPath, mp4Target, StringComparison.OrdinalIgnoreCase) && File.Exists(mp4Target))
+                        {
+                            try { File.Delete(finalPath); } catch { }
+                            finalPath = mp4Target;
+                        }
+                    }
+                    catch (OperationCanceledException) { throw; }
+                    catch (Exception remuxEx)
+                    {
+                        AppLogger.Warn("VIDEO", $"Container remux warning: {remuxEx.Message}");
+                    }
+                }
+
+                try
+                {
+                    await EnsureWindowsPlayableVideoCodecAsync(finalPath, ffmpegPath, ct).ConfigureAwait(false);
+                }
+                catch (OperationCanceledException) { throw; }
+                catch { }
+
                 try
                 {
                     await Mp4Fixer.FixDurationIfNeededAsync(finalPath, cancellationToken: ct).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) { throw; }
                 catch { }
+            }
+
+            if (usesIdmlSuffix && File.Exists(finalPath) &&
+                !string.Equals(finalPath, DestinationPath, StringComparison.OrdinalIgnoreCase))
+            {
+                try
+                {
+                    if (File.Exists(DestinationPath)) File.Delete(DestinationPath);
+                    File.Move(finalPath, DestinationPath);
+                    finalPath = DestinationPath;
+                }
+                catch (Exception moveEx)
+                {
+                    AppLogger.Warn("VIDEO", $"Staging move retry note: {moveEx.Message}");
+                }
             }
 
             if (File.Exists(finalPath))
@@ -295,6 +413,7 @@ public class YtDlpDownloader : IDisposable
 
             ct.ThrowIfCancellationRequested();
             SetStatus(DownloadStatus.Completed);
+            AppLogger.Info("VIDEO", $"YtDlpDownloader completed | Engine={ActiveEngine} | File='{Path.GetFileName(finalPath)}' | Bytes={TotalBytes}");
             Completed?.Invoke(this, finalPath);
         }
         catch (OperationCanceledException)
@@ -305,16 +424,90 @@ public class YtDlpDownloader : IDisposable
         }
         catch (Exception ex)
         {
+            AppLogger.Error("VIDEO", $"YtDlpDownloader error | Engine={ActiveEngine} | Url='{AppLogger.SanitizeUrl(Url)}'", ex);
             SetStatus(DownloadStatus.Error);
             Error?.Invoke(this, ex);
             throw;
         }
     }
 
-    private Task<bool> DownloadYouTubeWithDartAsync(string? ffmpeg, CancellationToken ct)
+    private static async Task EnsureWindowsPlayableVideoCodecAsync(string mp4Path, string? ffmpegPath, CancellationToken ct)
+    {
+        if (string.IsNullOrEmpty(ffmpegPath) || !File.Exists(mp4Path)) return;
+        string? ffprobePath = YtDlpHelper.FindFfprobePath();
+        if (string.IsNullOrEmpty(ffprobePath)) return;
+
+        string videoCodec = "";
+        try
+        {
+            var probePsi = new ProcessStartInfo
+            {
+                FileName = ffprobePath,
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardOutput = true,
+                RedirectStandardError = true
+            };
+            probePsi.ArgumentList.Add("-v");
+            probePsi.ArgumentList.Add("error");
+            probePsi.ArgumentList.Add("-select_streams");
+            probePsi.ArgumentList.Add("v:0");
+            probePsi.ArgumentList.Add("-show_entries");
+            probePsi.ArgumentList.Add("stream=codec_name");
+            probePsi.ArgumentList.Add("-of");
+            probePsi.ArgumentList.Add("default=noprint_wrappers=1:nokey=1");
+            probePsi.ArgumentList.Add(mp4Path);
+
+            using var probe = Process.Start(probePsi);
+            if (probe != null)
+            {
+                videoCodec = (await probe.StandardOutput.ReadToEndAsync(ct).ConfigureAwait(false)).Trim().ToLowerInvariant();
+                await probe.WaitForExitAsync(ct).ConfigureAwait(false);
+            }
+        }
+        catch { return; }
+
+        // Windows standard players play AV1/VP9 MP4 as audio-only without paid codec packs.
+        if (videoCodec is not ("av1" or "vp9" or "vp8")) return;
+
+        string tempOut = Path.Combine(
+            Path.GetDirectoryName(mp4Path) ?? Path.GetTempPath(),
+            $".idmlite_h264_{Guid.NewGuid():N}.mp4");
+        try
+        {
+            var psi = new ProcessStartInfo
+            {
+                FileName = ffmpegPath,
+                CreateNoWindow = true,
+                UseShellExecute = false,
+                RedirectStandardError = true,
+                RedirectStandardOutput = true
+            };
+            foreach (string arg in new[] { "-y", "-i", mp4Path, "-c:v", "libx264", "-preset", "veryfast", "-crf", "21", "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", tempOut })
+                psi.ArgumentList.Add(arg);
+
+            using var proc = Process.Start(psi);
+            if (proc != null)
+            {
+                _ = proc.StandardError.ReadToEndAsync(ct);
+                _ = proc.StandardOutput.ReadToEndAsync(ct);
+                await proc.WaitForExitAsync(ct).ConfigureAwait(false);
+                if (proc.ExitCode == 0 && File.Exists(tempOut) && new FileInfo(tempOut).Length > 1024)
+                {
+                    File.Move(tempOut, mp4Path, overwrite: true);
+                }
+            }
+        }
+        finally
+        {
+            try { if (File.Exists(tempOut)) File.Delete(tempOut); } catch { }
+        }
+    }
+
+    private Task<bool> DownloadYouTubeWithRustAsync(string targetPath, string? ffmpeg, CancellationToken ct)
     {
         SetStatus(DownloadStatus.Downloading);
-        var progress = new Progress<DartProgressDto>(p => {
+        var progress = new Progress<RustProgressDto>(p => {
             DownloadedBytes = p.DownloadedBytes; TotalBytes = p.TotalBytes;
             SpeedBytesPerSec = p.Speed; ProgressPercentage = Math.Clamp(p.Percentage, 0, 100);
             TimeRemaining = p.Speed > 0 && p.TotalBytes > p.DownloadedBytes
@@ -325,87 +518,25 @@ public class YtDlpDownloader : IDisposable
                 TimeRemaining = TimeRemaining
             });
         });
-        return DartEngineHelper.DownloadYouTubeAsync(Url, DestinationPath, ffmpeg, progress, ct, SpeedLimitBytesPerSecond);
+        return RustEngineHelper.DownloadYouTubeAsync(Url, targetPath, ffmpeg, progress, ct, SpeedLimitBytesPerSecond);
     }
 
     private void ParseYtDlpOutput(string line)
     {
-        try
+        var update = RustEngine.yt_progress(line);
+        if (update.Kind == 2) { SetStatus(DownloadStatus.Assembling); return; }
+        if (update.Kind != 1) return;
+        ProgressPercentage = update.Percent;
+        TotalBytes = update.Total;
+        DownloadedBytes = (long)(TotalBytes * (ProgressPercentage / 100.0));
+        if (update.Speed >= 0) SpeedBytesPerSec = update.Speed;
+        if (update.Eta >= 0) TimeRemaining = TimeSpan.FromSeconds(update.Eta);
+        ProgressChanged?.Invoke(this, new DownloadProgressEventArgs
         {
-            if (line.Contains("[Merger]") || line.Contains("Merging formats"))
-            {
-                SetStatus(DownloadStatus.Assembling);
-                return;
-            }
-
-            var match = ProgressRegex.Match(line);
-            if (match.Success)
-            {
-                if (double.TryParse(match.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out double percent))
-                {
-                    ProgressPercentage = Math.Clamp(percent, 0.0, 100.0);
-                }
-
-                if (double.TryParse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture, out double totalUnitVal))
-                {
-                    string unit = match.Groups[3].Value.ToUpperInvariant();
-                    TotalBytes = ConvertToBytes(totalUnitVal, unit);
-                    DownloadedBytes = (long)(TotalBytes * (ProgressPercentage / 100.0));
-                }
-
-                if (match.Groups[4].Success && double.TryParse(match.Groups[4].Value, System.Globalization.CultureInfo.InvariantCulture, out double speedVal))
-                {
-                    string speedUnit = match.Groups[5].Value.ToUpperInvariant();
-                    SpeedBytesPerSec = ConvertToBytes(speedVal, speedUnit);
-                }
-
-                if (match.Groups[6].Success)
-                {
-                    string etaStr = match.Groups[6].Value;
-                    if (TimeSpan.TryParse("00:" + etaStr, out TimeSpan eta))
-                    {
-                        TimeRemaining = eta;
-                    }
-                    else if (TimeSpan.TryParse(etaStr, out TimeSpan etaFull))
-                    {
-                        TimeRemaining = etaFull;
-                    }
-                }
-
-                ProgressChanged?.Invoke(this, new DownloadProgressEventArgs
-                {
-                    DownloadedBytes = DownloadedBytes,
-                    TotalBytes = TotalBytes,
-                    ProgressPercentage = ProgressPercentage,
-                    SpeedBytesPerSec = SpeedBytesPerSec,
-                    TimeRemaining = TimeRemaining,
-                    Segments = new List<DownloadSegment>()
-                });
-            }
-            else
-            {
-                var compMatch = CompletedSizeRegex.Match(line);
-                if (compMatch.Success && double.TryParse(compMatch.Groups[1].Value, System.Globalization.CultureInfo.InvariantCulture, out double compVal))
-                {
-                    string unit = compMatch.Groups[2].Value.ToUpperInvariant();
-                    TotalBytes = ConvertToBytes(compVal, unit);
-                    DownloadedBytes = TotalBytes;
-                    ProgressPercentage = 100.0;
-                }
-            }
-        }
-        catch { }
-    }
-
-    private static long ConvertToBytes(double value, string unit)
-    {
-        return unit switch
-        {
-            "GIB" or "GB" => (long)(value * 1024 * 1024 * 1024),
-            "MIB" or "MB" => (long)(value * 1024 * 1024),
-            "KIB" or "KB" => (long)(value * 1024),
-            _ => (long)value
-        };
+            DownloadedBytes = DownloadedBytes, TotalBytes = TotalBytes,
+            ProgressPercentage = ProgressPercentage, SpeedBytesPerSec = SpeedBytesPerSec,
+            TimeRemaining = TimeRemaining, Segments = new List<DownloadSegment>()
+        });
     }
 
     public void Pause()

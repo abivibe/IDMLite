@@ -25,14 +25,13 @@ public class DownloadTask
     public SpeedLimiter? TransferLimiter { get; set; }
 
     [JsonIgnore]
-    public string WorkingPath => !UseStaging ? FullPath :
-        Path.Combine(SaveDirectory, $"IDMLDownload-{Id:N}.idml");
+    public string WorkingPath => !UseStaging ? FullPath : FullPath + ".IDMLDownload";
 
     [JsonIgnore]
-    public string MediaWorkingPath => UseStaging ? Path.ChangeExtension(WorkingPath, Path.GetExtension(FullPath)) : FullPath;
+    public string MediaWorkingPath => WorkingPath;
 
     [JsonIgnore]
-    public string DisplayName => UseStaging && Status != DownloadStatus.Completed ? $"IDMLDownload-{Id:N}" : FileName;
+    public string DisplayName => FileName;
 
     public string? Referer { get; set; }
     public string? UserAgent { get; set; }
@@ -109,5 +108,5 @@ public class DownloadTask
                          Url.Contains(".m3u8?", StringComparison.OrdinalIgnoreCase);
 
     public bool IsSocialVideo => Services.MediaUrl.IsSocialPage(Url) ||
-        (Services.MediaUrl.HasHost(Url, "googlevideo.com") && Services.MediaUrl.IsSocialPage(Referer));
+        (Services.MediaUrl.IsSocialCdnUrl(Url) && Services.MediaUrl.IsSocialPage(Referer));
 }

@@ -1,5 +1,8 @@
 // IDMLite Background Service Worker (Manifest V3)
 
+// Firefox loads capture.js first via background.scripts.
+if (typeof importScripts === "function") importScripts("capture.js");
+
 const browserApi = typeof browser !== "undefined" ? browser : chrome;
 
 const NATIVE_HOST_NAME = "com.idmlite.nativehost";
@@ -7,19 +10,66 @@ const NATIVE_HOST_NAME = "com.idmlite.nativehost";
 // In-memory status & settings cache for instantaneous synchronous responses
 let isAutoIntercept = true;
 let isIDMLiteOnline = true;
+// A native host processes messages in order. Limit each port to one request
+// so a long preview can never delay a click or receive another port's reply.
+const nativePorts = new Set();
+let statusInFlight;
+function nativeRequest(message) {
+  if (typeof chrome.runtime.connectNative !== "function" || nativePorts.size >= 4 && ![...nativePorts].some(p => !p.pending))
+    return sendOnce(message);
+  let slot = [...nativePorts].find(p => !p.pending);
+  if (!slot) {
+    try {
+      const port = chrome.runtime.connectNative(NATIVE_HOST_NAME);
+      slot = { port, pending: null, timer: null };
+      const close = () => {
+        if (!nativePorts.delete(slot)) return;
+        clearTimeout(slot.timer);
+        const pending = slot.pending;
+        slot.pending = null;
+        try { port.disconnect(); } catch {}
+        pending?.(null);
+      };
+      slot.close = close;
+      port.onDisconnect.addListener(() => { void chrome.runtime.lastError; close(); });
+      port.onMessage.addListener(reply => {
+        const pending = slot.pending;
+        if (!pending) return close();
+        slot.pending = null;
+        clearTimeout(slot.timer);
+        slot.timer = setTimeout(close, 60000);
+        pending(reply || null);
+      });
+      nativePorts.add(slot);
+    } catch { return sendOnce(message); }
+  }
+  clearTimeout(slot.timer);
+  return new Promise(resolve => {
+    slot.pending = resolve;
+    slot.timer = setTimeout(slot.close, message.action === "preview" ? 55000 : 14000);
+    // Never replay an acknowledged post after a disconnect.
+    try { slot.port.postMessage(message); }
+    catch { slot.pending = null; slot.close(); resolve(sendOnce(message)); }
+  });
+}
+
 function callNative(message) {
+  if (message.action !== "checkStatus") return nativeRequest(message);
+  return statusInFlight ??= nativeRequest(message).finally(() => { statusInFlight = null; });
+}
+
+function sendOnce(message) {
   return new Promise(resolve => {
     try {
       chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, message, response => {
         resolve(chrome.runtime.lastError ? null : response || null);
       });
-    } catch {
-      resolve(null);
-    }
+    } catch { resolve(null); }
   });
 }
 
 // In-memory media sniffer cache per tab
+const captureEncoder = globalThis.idmCapture && new TextEncoder();
 const tabMediaStreams = new Map();
 const previewCache = new Map();
 const previewPending = new Map();
@@ -35,8 +85,11 @@ function previewPageUrl(raw) {
       return `https://www.youtube.com/watch?v=${encodeURIComponent(u.searchParams.get('v'))}`;
     if (matches('youtu.be') && u.pathname.length > 1)
       return `https://www.youtube.com/watch?v=${encodeURIComponent(u.pathname.slice(1))}`;
+    if (matches('facebook.com') && /^\/watch\/?$/i.test(u.pathname) && u.searchParams.get('v'))
+      return `https://www.facebook.com/watch/?v=${encodeURIComponent(u.searchParams.get('v'))}`;
     if ((matches('youtube.com') && /^\/(shorts|live)\/[^/]+/.test(u.pathname)) ||
         (matches('instagram.com') && /^\/(reel|reels|p)\/[^/]+/.test(u.pathname)) ||
+        ((matches('facebook.com') && (/^\/(reel|reels)\b/.test(u.pathname) || /\/videos\//.test(u.pathname) || /^\/share\/(v|r)\//.test(u.pathname))) || matches('fb.watch')) ||
         ((matches('x.com') || matches('twitter.com')) && /\/status\/\d+/.test(u.pathname)) ||
         (matches('tiktok.com') && /\/video\/\d+/.test(u.pathname))) {
       u.search = ''; u.hash = ''; return u.href;
@@ -57,7 +110,7 @@ const previewsReady = browserApi.storage.session?.get('mediaPreviews').then(data
 }).catch(() => {}) || Promise.resolve();
 chrome.cookies.onChanged?.addListener(change => {
   const domain = (change?.cookie?.domain || '').replace(/^\./, '').toLowerCase();
-  if (domain && !['youtube.com', 'youtu.be', 'google.com', 'instagram.com', 'x.com', 'twitter.com', 'tiktok.com']
+  if (domain && !['youtube.com', 'youtu.be', 'google.com', 'instagram.com', 'facebook.com', 'fb.watch', 'x.com', 'twitter.com', 'tiktok.com']
       .some(platform => domain === platform || domain.endsWith('.' + platform))) return;
   previewGeneration++; previewCache.clear(); savePreviews();
 });
@@ -112,23 +165,102 @@ const bypassedUrls = new Set(); // URLs that IDMLite failed to accept, let brows
 // Enables 0ms download cancellation in onCreated while still preserving server-provided filenames and sizes
 const urlResponseCache = new Map(); // url -> { fileName, contentType, contentLength, timestamp }
 
+function decodeRfc2047Word(text) {
+  if (!text || !text.includes("=?") || !text.includes("?=")) return text;
+  return text.replace(/=\?([^?]+)\?([BQ])\?([^?]+)\?=/gi, (full, charset, enc, payload) => {
+    try {
+      let bytes;
+      if (enc.toUpperCase() === "B") {
+        const bin = atob(payload);
+        bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      } else {
+        const out = [];
+        for (let i = 0; i < payload.length; i++) {
+          if (payload[i] === "_") out.push(0x20);
+          else if (payload[i] === "=" && i + 2 < payload.length) {
+            const hex = parseInt(payload.slice(i + 1, i + 3), 16);
+            if (!Number.isNaN(hex)) { out.push(hex); i += 2; continue; }
+            out.push(payload.charCodeAt(i));
+          } else {
+            out.push(payload.charCodeAt(i));
+          }
+        }
+        bytes = new Uint8Array(out);
+      }
+      return new TextDecoder(charset.toLowerCase(), { fatal: false }).decode(bytes);
+    } catch {
+      return full;
+    }
+  });
+}
+
+function safeDecodeFileName(raw) {
+  if (!raw) return "";
+  let val = decodeRfc2047Word(String(raw).trim().replace(/^["']|["']$/g, ""));
+  try {
+    if (/%[0-9A-Fa-f]{2}/.test(val)) val = decodeURIComponent(val);
+  } catch {}
+  return val.trim();
+}
+
 function extractFilenameFromContentDisposition(disposition) {
   if (!disposition) return "";
   try {
-    const utf8Match = disposition.match(/filename\*\s*=\s*(?:UTF-8''|utf-8'')([^;]+)/i);
-    if (utf8Match && utf8Match[1]) {
-      return decodeURIComponent(utf8Match[1].trim().replace(/^["']|["']$/g, ""));
+    const starMatch = disposition.match(/filename\*\s*=\s*(?:"([^"]+)"|'([^']+)'|([^;\r\n]+))/i);
+    if (starMatch) {
+      let val = (starMatch[1] || starMatch[2] || starMatch[3] || "").trim();
+      const rfc5987 = val.match(/^[A-Za-z0-9_-]+''(.+)$/);
+      if (rfc5987) val = rfc5987[1];
+      const decoded = safeDecodeFileName(val);
+      if (decoded) return decoded;
     }
-    const quotedMatch = disposition.match(/filename\s*=\s*"([^"]+)"/i);
+    const quotedMatch = disposition.match(/(?:^|[;\s])filename\s*=\s*"([^"]+)"/i);
     if (quotedMatch && quotedMatch[1]) {
-      return decodeURIComponent(quotedMatch[1].trim());
+      const decoded = safeDecodeFileName(quotedMatch[1]);
+      if (decoded) return decoded;
     }
-    const plainMatch = disposition.match(/filename\s*=\s*([^;]+)/i);
+    const plainMatch = disposition.match(/(?:^|[;\s])filename\s*=\s*([^;\r\n]+)/i);
     if (plainMatch && plainMatch[1]) {
-      return decodeURIComponent(plainMatch[1].trim().replace(/^["']|["']$/g, ""));
+      const decoded = safeDecodeFileName(plainMatch[1]);
+      if (decoded) return decoded;
     }
   } catch (e) {}
   return "";
+}
+
+function extractFilenameFromQueryDisposition(rawUrl) {
+  if (!rawUrl) return "";
+  try {
+    const u = new URL(rawUrl);
+    for (const key of ["response-content-disposition", "rscd", "content-disposition"]) {
+      const val = u.searchParams.get(key);
+      if (val) {
+        const extracted = extractFilenameFromContentDisposition(val);
+        if (extracted) return extracted;
+      }
+    }
+    for (const key of ["filename", "file", "attname", "name"]) {
+      const val = u.searchParams.get(key);
+      if (val && /\.[A-Za-z0-9]{1,8}$/.test(val.trim())) {
+        const decoded = safeDecodeFileName(val);
+        if (decoded) return decoded;
+      }
+    }
+  } catch {}
+  return "";
+}
+
+function isGenericDownloadName(name) {
+  if (!name) return true;
+  const clean = name.trim().toLowerCase();
+  if (!clean) return true;
+  if (clean === "idmlite_intercepted.tmp" || clean === "download" || clean === "dl" ||
+      clean === "get" || clean === "uc" || clean === "export" || clean === "file" ||
+      clean === "index" || clean === "attachment" || clean === "view") return true;
+  if (/^download_\d+/.test(clean)) return true;
+  if (/\.(php|asp|aspx|jsp|cfm|cgi|do|action|ashx|axd|bin)$/.test(clean)) return true;
+  return false;
 }
 
 function applyDownloadUiSuppression(enabled = !isAutoIntercept) {
@@ -265,24 +397,29 @@ const handleResponseStarted = (details) => {
 
   if (!details.tabId || details.tabId < 0) return;
 
-  const isTikTokStream =
-    (url.includes("tiktokcdn.com") ||
-     url.includes("webapp-prime.tiktok.com") ||
-     url.includes("tiktok.com/aweme") ||
-     url.includes("ibytedtos.com") ||
-     url.includes("byteoversea.com") ||
-     url.includes("tikcdn.io")) &&
-    (contentType.includes("video/") || url.includes("mime_type=video") || url.includes("/video/tos/"));
+  const isFbAudioOnly = url.includes("fbcdn.net") && (
+    url.includes("_audio") ||
+    url.includes("m4a_dash") ||
+    (() => {
+      try {
+        const efg = new URL(url).searchParams.get("efg");
+        if (!efg) return false;
+        const decoded = atob(efg.replace(/-/g, "+").replace(/_/g, "/"));
+        return /audio/i.test(decoded) && !/video/i.test(decoded.replace(/"video_id"/g, ""));
+      } catch { return false; }
+    })()
+  );
 
-  const isMedia = 
-    contentType.includes("video/") ||
-    contentType.includes("mpegurl") ||
-    contentType.includes("dash+xml") ||
-    url.match(/\.(mp4|m3u8|mpd|webm|mkv|flv|avi|mov)(\?.*)?$/i) ||
-    (url.includes("cdninstagram.com") && (url.includes(".mp4") || url.includes("bytestart="))) ||
-    (url.includes("fbcdn.net") && (url.includes(".mp4") || url.includes("bytestart="))) ||
-    (url.includes("twimg.com") && (url.includes(".mp4") || url.includes(".m3u8"))) ||
-    isTikTokStream;
+  const engine = globalThis.idmCapture;
+  if (!engine || url.length + contentType.length > 131072) return;
+  const data = new Uint8Array(engine.memory.buffer, engine.scratch(), 131072);
+  const u = captureEncoder.encodeInto(url, data);
+  const m = captureEncoder.encodeInto(contentType, data.subarray(u.written));
+  const length = u.written + m.written;
+  const isMedia = u.read === url.length && m.read === contentType.length &&
+    engine.capture(u.written, length, Number(isFbAudioOnly));
+  const resolution = isMedia ? engine.resolution(u.written) : 0;
+  data.fill(0, 0, length);
 
   if (isMedia) {
     if (!tabMediaStreams.has(details.tabId)) {
@@ -314,6 +451,7 @@ const handleResponseStarted = (details) => {
 
       const itagMatch = url.match(/[?&]itag=(\d+)/);
       const mediaItem = {
+        resolution,
         url: url,
         contentType: contentType,
         size: contentLength,
@@ -386,9 +524,40 @@ async function forceKillBrowserDownload(downloadId) {
 const pendingTransfers = new Map();
 const handoffPrefix = "downloadHandoff:";
 
+const IMAGE_EXTENSIONS_REGEX = /\.(?:jpe?g|jfif|pjpeg|pjp|png|apng|gif|webp|svg|svgz|bmp|dib|ico|cur|avif|heic|heif|tiff?|jxl|jp2|j2k|jpf|jpx|raw|cr2|cr3|nef|nrw|arw|srf|sr2|dng|orf|rw2|pef|raf|psd|psb|ai|eps|tga|dds|exr|hdr|pcx|xbm|xpm|wbmp|ppm|pgm|pbm|pnm|icns)(?:$|[?#])/i;
+const IMAGE_QUERY_FORMAT_REGEX = /[?&](?:format|fm|ext)=(?:jpe?g|png|webp|gif|avif|svg|bmp|ico|heic|heif|tiff?|jxl)(?:&|$)/i;
+
+function isImageDownload(downloadItem, url) {
+  const mime = (downloadItem?.mime || "").toLowerCase().split(";")[0].trim();
+  if (mime.startsWith("image/")) return true;
+
+  const cachedMeta = urlResponseCache.get(url) ||
+    (downloadItem?.url ? urlResponseCache.get(downloadItem.url) : null) ||
+    (downloadItem?.finalUrl ? urlResponseCache.get(downloadItem.finalUrl) : null);
+  const cachedMime = (cachedMeta?.contentType || "").toLowerCase().split(";")[0].trim();
+  if (cachedMime.startsWith("image/")) return true;
+
+  const candidates = [
+    downloadItem?.filename,
+    cachedMeta?.fileName,
+    url,
+    downloadItem?.url,
+    downloadItem?.finalUrl
+  ];
+  for (const candidate of candidates) {
+    if (!candidate || typeof candidate !== "string") continue;
+    if (IMAGE_EXTENSIONS_REGEX.test(candidate)) return true;
+    try {
+      const u = new URL(candidate);
+      if (IMAGE_EXTENSIONS_REGEX.test(u.pathname) || IMAGE_QUERY_FORMAT_REGEX.test(u.search)) return true;
+    } catch {}
+  }
+  return false;
+}
+
 function crushAndIntercept(downloadItem, suggest, saved = null) {
   let url = downloadItem?.finalUrl || downloadItem?.url || "";
-  const githubReleaseUrl = /^https:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+\/releases\/(?:latest\/)?download\//i;
+  const githubReleaseUrl = /^https:\/\/(?:www\.)?github\.com\/[^/]+\/[^/]+\/(?:releases\/(?:latest\/)?download\/|archive\/)/i;
   if (githubReleaseUrl.test(downloadItem?.url ?? "")) {
     url = downloadItem.url;
   }
@@ -396,6 +565,11 @@ function crushAndIntercept(downloadItem, suggest, saved = null) {
     url = normalizeGitHubRawUrl(downloadItem.referrer);
   } else if (/^https?:\/\//i.test(url)) {
     url = normalizeGitHubRawUrl(url);
+  }
+  if (isImageDownload(downloadItem, url)) {
+    applyDownloadUiSuppression(true);
+    if (typeof suggest === "function") suggest();
+    return false;
   }
   if (!/^https?:\/\//i.test(url) || downloadItem.byExtensionId === chrome.runtime.id ||
       downloadItem.state !== "in_progress" || (downloadItem.paused && !saved) ||
@@ -559,14 +733,19 @@ async function handleInterceptedDownload(downloadItem, url, requestId) {
   url = normalizeGitHubRawUrl(url);
   const cookieHeader = await gatherCookiesForDownload(url, downloadItem?.url || "", downloadItem?.referrer || "");
 
-  const cachedMeta = urlResponseCache.get(url) || (downloadItem?.url ? urlResponseCache.get(downloadItem.url) : null);
+  const cachedMeta = urlResponseCache.get(url) ||
+    (downloadItem?.finalUrl ? urlResponseCache.get(downloadItem.finalUrl) : null) ||
+    (downloadItem?.url ? urlResponseCache.get(downloadItem.url) : null);
 
   let rawFileName = downloadItem?.filename ? downloadItem.filename.split(/[\\/]/).pop() : undefined;
   if (rawFileName === "idmlite_intercepted.tmp") {
     rawFileName = undefined;
   }
-  if (!rawFileName && cachedMeta?.fileName) {
+  const queryDispName = extractFilenameFromQueryDisposition(url) || extractFilenameFromQueryDisposition(downloadItem?.finalUrl || "");
+  if (cachedMeta?.fileName && (!rawFileName || isGenericDownloadName(rawFileName))) {
     rawFileName = cachedMeta.fileName;
+  } else if (queryDispName && (!rawFileName || isGenericDownloadName(rawFileName))) {
+    rawFileName = queryDispName;
   }
   if (!rawFileName && url) {
     try {
@@ -622,8 +801,21 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message.action === 'warmPreview') {
     let page = sender?.tab?.url || sender?.url || '';
     try {
-      if (/(^|\.)tiktok\.com$/i.test(new URL(page).hostname) &&
-          /(^|\.)tiktok\.com$/i.test(new URL(message.url).hostname) && previewPageUrl(message.url)) page = message.url;
+      if (message.url && previewPageUrl(message.url)) {
+        const pageHost = new URL(page).hostname.toLowerCase();
+        const msgHost = new URL(message.url).hostname.toLowerCase();
+        const samePlatform = [
+          ['tiktok.com'],
+          ['facebook.com', 'fb.watch'],
+          ['instagram.com'],
+          ['youtube.com', 'youtu.be'],
+          ['x.com', 'twitter.com']
+        ].some(group =>
+          group.some(d => pageHost === d || pageHost.endsWith('.' + d)) &&
+          group.some(d => msgHost === d || msgHost.endsWith('.' + d))
+        );
+        if (samePlatform) page = message.url;
+      }
     } catch {}
     warmMediaPreview(sender?.tab?.id, page).then(entry => sendResponse({ ready: !!entry }));
     return true;
@@ -650,13 +842,19 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       const refUrl = message.payload.referer || "";
       let targetUrl = previewPageUrl(message.payload.url) || message.payload.url || "";
       try {
-        if (/(^|\.)googlevideo\.com$/i.test(new URL(targetUrl).hostname) && previewPageUrl(refUrl))
-          targetUrl = previewPageUrl(refUrl);
+        const targetHost = new URL(targetUrl).hostname;
+        const refPage = previewPageUrl(refUrl);
+        if (refPage && (/(^|\.)googlevideo\.com$/i.test(targetHost) ||
+            /(^|\.)fbcdn\.net$/i.test(targetHost) ||
+            /(^|\.)cdninstagram\.com$/i.test(targetHost) ||
+            /(^|\.)tiktokcdn\.com$/i.test(targetHost))) {
+          targetUrl = refPage;
+        }
       } catch {}
       const cookieHeader = await gatherCookiesForDownload(targetUrl, targetUrl, refUrl);
 
-      const isYouTubePage = /^https:\/\/([^/]+\.)?youtube\.com\//i.test(targetUrl);
-      let fileSize = isYouTubePage ? undefined : message.payload.fileSize;
+      const isSocialResolvedPage = /^https:\/\/([^/]+\.)?(youtube\.com|youtu\.be|facebook\.com|fb\.watch|tiktok\.com)\//i.test(targetUrl);
+      let fileSize = isSocialResolvedPage ? undefined : message.payload.fileSize;
       if (!fileSize || fileSize <= 0) {
         const tabId = sender?.tab?.id;
         const mediaList = tabMediaStreams.get(tabId) || [];

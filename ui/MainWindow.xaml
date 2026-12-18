@@ -156,7 +156,7 @@
             <Separator/>
             <MenuItem Header="{DynamicResource Str_CopyUrl}" Click="ContextCopyUrl_Click"/>
             <MenuItem Header="{DynamicResource Str_Delete}" Click="BtnDelete_Click"/>
-            <MenuItem Header="{DynamicResource Str_DeleteAll}" IsEnabled="{Binding IsSingleFile}" Click="ContextDeleteAll_Click"/>
+            <MenuItem Header="{DynamicResource Str_DeleteAll}" Click="ContextDeleteAll_Click"/>
         </ContextMenu>
 
         <!-- Tools Dropdown Menu -->
@@ -168,6 +168,7 @@
             <MenuItem Header="{DynamicResource Str_StopAll}" Click="BtnStopAll_Click"/>
             <Separator/>
             <MenuItem Header="{DynamicResource Str_Support}" Click="BtnSupport_Click"/>
+            <MenuItem Header="{DynamicResource Str_CheckForUpdates}" Click="BtnCheckUpdates_Click"/>
             <MenuItem Header="{DynamicResource Str_About}" Click="MenuAbout_Click"/>
             <Separator/>
             <MenuItem Header="{DynamicResource Str_Exit}" InputGestureText="Alt+F4" Click="MenuExit_Click"/>
@@ -636,8 +637,10 @@
                                   CanUserAddRows="False"
                                   CanUserDeleteRows="False"
                                   IsReadOnly="True"
-                                  SelectionMode="Single"
+                                  SelectionMode="Extended"
                                   SelectionUnit="FullRow"
+                                  PreviewKeyDown="GridDownloads_PreviewKeyDown"
+                                  PreviewMouseRightButtonDown="GridDownloads_PreviewMouseRightButtonDown"
                                   GridLinesVisibility="Horizontal"
                                   HorizontalGridLinesBrush="{DynamicResource BorderSubtleBrush}"
                                   Background="{DynamicResource PanelBgBrush}"

@@ -8,7 +8,7 @@ namespace IDMLite.Core.Resolvers;
 
 public class InstagramResolver : ILinkResolver
 {
-    private static readonly HttpClient HttpClient = new()
+    private static readonly HttpClient HttpClient = new(new RustResolverHandler())
     {
         Timeout = TimeSpan.FromSeconds(4)
     };
@@ -19,7 +19,7 @@ public class InstagramResolver : ILinkResolver
 
     public bool CanResolve(string url)
     {
-        return MediaUrl.HasHost(url, "cdninstagram.com", "fbcdn.net") ||
+        return MediaUrl.HasHost(url, "cdninstagram.com") ||
                (MediaUrl.HasHost(url, "instagram.com") &&
                 (MediaUrl.IsSocialPage(url) || new Uri(url).AbsolutePath.StartsWith("/share/", StringComparison.OrdinalIgnoreCase)));
     }
@@ -27,8 +27,7 @@ public class InstagramResolver : ILinkResolver
     public static string NormalizeInstagramPostUrl(string url)
     {
         if (string.IsNullOrWhiteSpace(url)) return url;
-        if (url.Contains("cdninstagram.com", StringComparison.OrdinalIgnoreCase) ||
-            url.Contains("fbcdn.net", StringComparison.OrdinalIgnoreCase))
+        if (url.Contains("cdninstagram.com", StringComparison.OrdinalIgnoreCase))
         {
             return url;
         }
@@ -67,8 +66,7 @@ public class InstagramResolver : ILinkResolver
 
     public async Task<ResolvedLinkResult> ResolveWithCookiesAsync(string url, string? cookies = null, CancellationToken cancellationToken = default)
     {
-        if (url.Contains("cdninstagram.com", StringComparison.OrdinalIgnoreCase) ||
-            url.Contains("fbcdn.net", StringComparison.OrdinalIgnoreCase))
+        if (url.Contains("cdninstagram.com", StringComparison.OrdinalIgnoreCase))
         {
             long? fastSize = null;
             try

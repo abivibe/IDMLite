@@ -81,7 +81,7 @@ public partial class DownloadProgressDialog : Window
     private void UpdateUI()
     {
         var loc = LocalizationManager.Instance;
-        TxtFileName.Text = _task.DisplayName;
+        TxtFileName.Text = _task.FileName;
         TxtFileName.ToolTip = _task.FileName;
         string pathDisplay = _task.Status == DownloadStatus.Completed ? _task.FullPath : _task.SaveDirectory;
         TxtSavePath.Text = pathDisplay;

@@ -9,10 +9,7 @@ public sealed record TorrentCheckpoint(Guid Id, string Folder, string[] Selected
 
 public sealed class TorrentTransferEngine(ClientEngine engine, string storage, Guid id)
 {
-    private readonly Queue<(long Time, long Bytes)> _samples = new();
-    private long _lastByteAt;
-    private long _lastReceived;
-    private int _recoveries;
+    private readonly RustEngine.TorrentMonitor _monitor = new();
 
     public TorrentManager? Manager { get; private set; }
     public string MetadataPath => Path.Combine(storage, $"{id:N}.torrent");
@@ -83,8 +80,7 @@ public sealed class TorrentTransferEngine(ClientEngine engine, string storage, G
             if (file.Priority != priority) await Manager.SetFilePriorityAsync(file, priority).ConfigureAwait(false);
         }
         await Manager.StartAsync().ConfigureAwait(false);
-        ResetSamples();
-        _recoveries = 0;
+        _monitor.Reset(Manager.Monitor.DataBytesReceived);
     }
 
     private static TorrentSettings CreateSettings(long limit) => new TorrentSettingsBuilder
@@ -97,43 +93,16 @@ public sealed class TorrentTransferEngine(ClientEngine engine, string storage, G
     public Task UpdateLimitAsync(long limit) =>
         Manager?.UpdateSettingsAsync(CreateSettings(limit)) ?? Task.CompletedTask;
 
-    private void ResetSamples()
-    {
-        _samples.Clear();
-        _lastByteAt = Stopwatch.GetTimestamp();
-        _lastReceived = Manager!.Monitor.DataBytesReceived;
-        _samples.Enqueue((_lastByteAt, _lastReceived));
-    }
-
-    public double SampleSpeed()
-    {
-        long now = Stopwatch.GetTimestamp();
-        long bytes = Manager!.Monitor.DataBytesReceived;
-        if (bytes != _lastReceived)
-        {
-            _lastByteAt = now;
-            _lastReceived = bytes;
-            _recoveries = 0;
-        }
-        _samples.Enqueue((now, bytes));
-        while (_samples.Count > 1 && Stopwatch.GetElapsedTime(_samples.Peek().Time, now).TotalSeconds > 6)
-            _samples.Dequeue();
-        var first = _samples.Peek();
-        double seconds = Stopwatch.GetElapsedTime(first.Time, now).TotalSeconds;
-        return seconds > 0 ? Math.Max(0, bytes - first.Bytes) / seconds : 0;
-    }
+    public double SampleSpeed() => _monitor.Sample(Manager!.Monitor.DataBytesReceived);
 
     public async Task RetryIfStalledAsync()
     {
-        if (Manager?.State != TorrentState.Downloading || _recoveries >= 3 ||
-            Stopwatch.GetElapsedTime(_lastByteAt) < TimeSpan.FromSeconds(55 * (_recoveries + 1))) return;
-
-        _recoveries++;
+        if (Manager?.State != TorrentState.Downloading || !_monitor.TryRestart()) return;
         var peers = (await Manager.GetPeersAsync().ConfigureAwait(false)).Select(p => new PeerInfo(p.Uri)).ToArray();
         await StopAsync().ConfigureAwait(false);
         await Manager.StartAsync().ConfigureAwait(false);
         if (!Manager.Torrent!.IsPrivate && peers.Length > 0) await Manager.AddPeersAsync(peers).ConfigureAwait(false);
-        ResetSamples();
+        _monitor.Reset(Manager.Monitor.DataBytesReceived, restart: true);
     }
 
     private static string WorkingFileName(int index) => $"IDMLDownload-{index + 1:D6}.idml";

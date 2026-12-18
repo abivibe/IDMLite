@@ -3,7 +3,7 @@
 ; =====================================================================
 
 #define MyAppName "IDMLite"
-#define MyAppVersion "1.0.3"
+#define MyAppVersion "1.0.4"
 #define MyAppPublisher "IDMLite Project"
 #define MyAppURL "https://github.com/idmlite/idmlite"
 #define MyAppExeName "IDMLite.exe"
@@ -115,7 +115,7 @@ Name: "{sd}\Temp\IDMLite"; Flags: uninsneveruninstall
 Source: "dist_app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Extension distribution packages (.crx and .zip)
-Source: "dist_extension\IDMLite_Extension_v1.0.3.zip"; DestDir: "{app}\extension_dist"; Flags: ignoreversion
+Source: "dist_extension\IDMLite_Extension_v1.0.4.zip"; DestDir: "{app}\extension_dist"; Flags: ignoreversion
 Source: "dist_extension\IDMLite.crx"; DestDir: "{app}\extension_dist"; Flags: ignoreversion
 
 [Icons]
@@ -179,6 +179,14 @@ begin
     if not Exec(ExpandConstant('{sys}\icacls.exe'), '"' + ExpandConstant('{sd}\Temp\IDMLite') + '" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(RX,AD)"', '', SW_HIDE, ewWaitUntilTerminated, AclResult) then
       RaiseException('Could not secure the recovery storage directory.');
     if AclResult <> 0 then RaiseException('Recovery directory permissions could not be applied.');
+
+    // Pre-create IDMLite_Log.txt in the installation directory with Users Modify permission
+    // so non-admin sessions can always write operational logs directly in the install folder.
+    JsonFile := ExpandConstant('{app}\IDMLite_Log.txt');
+    if not FileExists(JsonFile) then
+      SaveStringToFile(JsonFile, '', False);
+    Exec(ExpandConstant('{sys}\icacls.exe'), '"' + JsonFile + '" /grant "*S-1-5-32-545:(M)"', '', SW_HIDE, ewWaitUntilTerminated, AclResult);
+
     ExePath := ExpandConstant('{app}\{#MyAppExeName}');
     StringChangeEx(ExePath, '\', '\\', True);
 

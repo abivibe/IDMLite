@@ -298,7 +298,7 @@ public partial class TorrentJob : UserControl
 
     private void Close_Click(object sender, RoutedEventArgs e) => _details?.Hide();
 
-    public async Task RemoveAsync()
+    public async Task RemoveAsync(bool deleteFiles = false)
     {
         if (_busy) return;
         _busy = true;
@@ -309,6 +309,17 @@ public partial class TorrentJob : UserControl
             await _transfer.DetachAsync();
             Shutdown();
             _transfer.DeleteCheckpoint();
+            if (deleteFiles)
+            {
+                try
+                {
+                    if (!string.IsNullOrWhiteSpace(_finalFolder) && Directory.Exists(_finalFolder))
+                        Directory.Delete(_finalFolder, recursive: true);
+                    else if (!string.IsNullOrWhiteSpace(Summary.FullPath) && File.Exists(Summary.FullPath))
+                        File.Delete(Summary.FullPath);
+                }
+                catch { }
+            }
             Closed?.Invoke();
         }
         catch (Exception ex) { _busy = false; Status.Text = ex.Message; UpdateControls(); }

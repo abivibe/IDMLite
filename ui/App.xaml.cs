@@ -21,6 +21,7 @@ public partial class App : System.Windows.Application
         DispatcherUnhandledException += (s, args) =>
         {
             args.Handled = true;
+            IDMLite.Core.Services.AppLogger.Error("UI", "Unhandled Dispatcher exception", args.Exception);
             try
             {
                 string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IDMLite");
@@ -42,6 +43,7 @@ public partial class App : System.Windows.Application
             {
                 if (args.ExceptionObject is Exception ex)
                 {
+                    IDMLite.Core.Services.AppLogger.Error("APP", "Unhandled AppDomain exception", ex);
                     string logDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IDMLite");
                     Directory.CreateDirectory(logDir);
                     File.AppendAllText(Path.Combine(logDir, "crash.log"), $"{DateTime.Now}: [AppDomainUnhandledException]\n{ex}\n\n");
@@ -67,6 +69,8 @@ public partial class App : System.Windows.Application
         }
 
         _settingsManager = new SettingsManager();
+        IDMLite.Core.Services.AppLogger.Info("APP",
+            $"IDMLite starting | Version=1.0.4 | BaseDir='{AppContext.BaseDirectory}' | LogFile='{IDMLite.Core.Services.AppLogger.LogFilePath}' | Args='{string.Join(" ", e.Args)}'");
         string instanceKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(_settingsManager.StorageDirectory).ToUpperInvariant())))[..20];
         _instanceMutex = new System.Threading.Mutex(true, @"Local\IDMLite-" + instanceKey, out bool firstInstance);
@@ -177,6 +181,7 @@ public partial class App : System.Windows.Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        IDMLite.Core.Services.AppLogger.Info("APP", $"IDMLite exiting | ExitCode={e.ApplicationExitCode}");
         _ipcServer?.Stop();
         _queueManager?.Dispose();
         if (_instanceMutex != null) { _instanceMutex.ReleaseMutex(); _instanceMutex.Dispose(); }

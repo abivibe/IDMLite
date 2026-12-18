@@ -10,6 +10,7 @@ if ($CheckOnly -or ($current -and [version]$current -ge [version]$version)) { re
 
 $base = "https://github.com/yt-dlp/yt-dlp/releases/download/$version"
 $checksums = (Invoke-WebRequest -Uri "$base/SHA2-256SUMS" -UseBasicParsing -TimeoutSec 30).Content
+if ($checksums -is [byte[]]) { $checksums = [Text.Encoding]::UTF8.GetString($checksums) }
 $expected = [regex]::Match([string]$checksums, '(?im)^([a-f0-9]{64})[ \t]+\*?yt-dlp\.exe\r?$').Groups[1].Value
 if (!$expected) { throw 'The official checksum list is missing yt-dlp.exe.' }
 $stage = Join-Path (Split-Path -Parent $target) ("yt-dlp-" + [guid]::NewGuid().ToString('N') + '.exe')

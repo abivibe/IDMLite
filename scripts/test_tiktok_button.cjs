@@ -18,7 +18,8 @@ async function until(check,name){for(let i=0;i<100;i++){if(await check())return;
  const media=path.join(profile,'portrait.mp4');
  execFileSync(path.join(root,'ui/ffmpeg.exe'),['-v','error','-f','lavfi','-i','color=c=blue:s=180x320:d=1','-c:v','libx264','-pix_fmt','yuv420p','-movflags','+faststart',media],{windowsHide:true});
  const extension=path.join(profile,'extension');fs.cpSync(path.join(root,'extension'),extension,{recursive:true});
- const background=path.join(extension,'background.js');fs.writeFileSync(background,`chrome.runtime.sendNativeMessage = (name, message, callback) => {
+ const background=path.join(extension,'background.js');fs.writeFileSync(background,`chrome.runtime.connectNative = undefined;
+chrome.runtime.sendNativeMessage = (name, message, callback) => {
     const endpoint = { checkStatus: 'status', preview: 'preview', download: 'download' }[message.action];
     if (!endpoint) { callback({ success: false }); return; }
     fetch('http://127.0.0.1:${port}/api/' + endpoint, endpoint === 'status' ? {} : {

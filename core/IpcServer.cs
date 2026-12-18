@@ -88,6 +88,7 @@ public class IpcServer : IDisposable
                 using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(2));
                 if (openWindow != null && await openWindow(downloadReq, timeout.Token).ConfigureAwait(false))
                 {
+                    Services.AppLogger.Info("IPC", $"Download dialog opened | RequestId={LogId(downloadReq)} | File='{downloadReq.FileName}' | Direct={downloadReq.Direct} | Url='{Services.AppLogger.SanitizeUrl(downloadReq.Url)}'");
                     System.Diagnostics.Trace.TraceInformation("WINDOW_OPENED requestId={0} elapsedMs={1}", LogId(downloadReq), timer.ElapsedMilliseconds);
                     return new(200, new { success = true, action = "dialog_opened", requestId = downloadReq.RequestId });
                 }
@@ -122,12 +123,14 @@ public class IpcServer : IDisposable
             };
 
             _queueManager.Add(task, autoStart: true);
+            Services.AppLogger.Info("IPC", $"Handoff queued directly | RequestId={LogId(downloadReq)} | TaskId={task.Id} | File='{task.FileName}' | Url='{Services.AppLogger.SanitizeUrl(task.Url)}'");
             System.Diagnostics.Trace.TraceInformation("HANDOFF_ACCEPTED requestId={0} taskId={1} elapsedMs={2}", LogId(downloadReq), task.Id, timer.ElapsedMilliseconds);
             return new(200, new { success = true, action = "task_queued", requestId = downloadReq.RequestId, id = task.Id, fileName = task.FileName });
         }
         catch (OperationCanceledException) { return WindowUnavailable(downloadReq); }
         catch (Exception error)
         {
+            Services.AppLogger.Error("IPC", $"Handoff failed | RequestId={LogId(downloadReq)} | Url='{Services.AppLogger.SanitizeUrl(downloadReq.Url)}'", error);
             System.Diagnostics.Trace.TraceWarning("HANDOFF_FAILED requestId={0} category={1}", LogId(downloadReq), error.GetType().Name);
             return new(500, new { success = false, error = "Download handoff failed" });
         }
@@ -165,9 +168,11 @@ public class IpcServer : IDisposable
                 _listener.Start();
             }
             _ = ListenLoopAsync(_cts.Token);
+            Services.AppLogger.Info("IPC", $"IPC server started on port {Port} (HTTP + NativePipe)");
         }
         catch (Exception ex)
         {
+            Services.AppLogger.Error("IPC", $"IPC server failed to start on port {Port}", ex);
             Console.WriteLine($"[IPC Server Error] Failed to start on port {Port}: {ex.Message}");
         }
     }
@@ -178,6 +183,7 @@ public class IpcServer : IDisposable
         _isRunning = false;
         _cts?.Cancel();
         try { _listener.Stop(); } catch { }
+        Services.AppLogger.Info("IPC", "IPC server stopped");
     }
 
     private async Task ListenNativeAsync(string name, CancellationToken ct)
@@ -230,7 +236,7 @@ public class IpcServer : IDisposable
         var snapshot = _queueManager.GetTasksSnapshot();
         return new
         {
-            status = "ok", online = true, appName = "IDMLite", version = "1.0.3",
+            status = "ok", online = true, appName = "IDMLite", version = "1.0.4",
             activeCount = authorized ? snapshot.Count(t => t.Status == DownloadStatus.Downloading) : 0,
             queueCount = authorized ? snapshot.Count : 0
         };
@@ -247,6 +253,7 @@ public class IpcServer : IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(46));
         var result = await _previewResolver(request.Url, request.Cookies, timeout.Token).ConfigureAwait(false);
+        Services.AppLogger.Info("IPC", $"Preview resolved | Ok={result.IsSuccess} | File='{result.SuggestedFileName}' | Size={result.FileSize ?? 0} | Url='{Services.AppLogger.SanitizeUrl(request.Url)}'");
         var display = new Resolvers.ResolvedLinkResult
         {
             IsSuccess = result.IsSuccess, OriginalUrl = request.Url, DirectUrl = request.Url,

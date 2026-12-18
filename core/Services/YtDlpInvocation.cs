@@ -6,12 +6,14 @@ namespace IDMLite.Core.Services;
 /// <summary>Shared, shell-independent options for metadata and download processes.</summary>
 public sealed class YtDlpInvocation : IDisposable
 {
-    public const string VideoSelector = "bestvideo[vcodec^=avc1][ext=mp4]+bestaudio[ext=m4a]/bestvideo[ext=mp4]+bestaudio[ext=m4a]/bestvideo+bestaudio/best";
+    // Rank all codecs and containers together, including already muxed formats.
+    public static string GetVideoSelector(string? url) => "bv*+ba/b";
+
     private string? _cookieFile;
 
     public YtDlpInvocation(ProcessStartInfo process, string url, string? cookies)
     {
-        foreach (string arg in new[] { "--ignore-config", "--no-plugin-dirs", "--no-playlist", "--socket-timeout", "25" })
+        foreach (string arg in new[] { "--ignore-config", "--no-plugin-dirs", "--no-playlist", "--format-sort-force", "-S", "res,fps,proto:https,br", "--socket-timeout", "25" })
             process.ArgumentList.Add(arg);
         // Some Windows/network IPv6 paths fail the Python TLS handshake or bind
         // CDN URLs to a different route. Keep YouTube extraction and transfer on
@@ -19,6 +21,11 @@ public sealed class YtDlpInvocation : IDisposable
         if (MediaUrl.HasHost(url, "youtube.com", "youtu.be", "googlevideo.com"))
             process.ArgumentList.Add("--force-ipv4");
         string node = Path.Combine(AppContext.BaseDirectory, "node.exe");
+        if (!File.Exists(node))
+        {
+            string? bundledNode = YtDlpHelper.FindNodePath();
+            if (!string.IsNullOrEmpty(bundledNode)) node = bundledNode;
+        }
         process.ArgumentList.Add("--js-runtimes");
         process.ArgumentList.Add(File.Exists(node) ? "node:" + node : "node");
 

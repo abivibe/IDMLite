@@ -87,6 +87,7 @@ public class DownloadQueueManager : IDisposable
         }
 
         SaveQueue();
+        AppLogger.Info("QUEUE", $"Task added | Id={task.Id} | File='{task.FileName}' | Dir='{task.SaveDirectory}' | Size={task.TotalSize} | AutoStart={autoStart} | Url='{AppLogger.SanitizeUrl(task.Url)}'");
         TaskAdded?.Invoke(this, task);
 
         if (autoStart)
@@ -110,6 +111,7 @@ public class DownloadQueueManager : IDisposable
             task.RetryAfterUtc = null;
         }
         SaveQueue();
+        AppLogger.Info("QUEUE", $"Task started/resumed | Id={task.Id} | File='{task.FileName}'");
         TaskUpdated?.Invoke(this, task);
         TriggerScheduler();
     }
@@ -130,6 +132,7 @@ public class DownloadQueueManager : IDisposable
             task.TimeRemaining = null;
         }
         SaveQueue();
+        AppLogger.Info("QUEUE", $"Task paused | Id={task.Id} | File='{task.FileName}'");
         TaskUpdated?.Invoke(this, task);
         TriggerScheduler();
     }
@@ -182,9 +185,10 @@ public class DownloadQueueManager : IDisposable
                 }
                 if (task.UseStaging)
                 {
-                    File.Delete(task.WorkingPath);
-                    File.Delete(task.MediaWorkingPath);
-                    File.Delete(task.MediaWorkingPath + ".idmlite.part");
+                    if (File.Exists(task.WorkingPath)) File.Delete(task.WorkingPath);
+                    if (File.Exists(task.MediaWorkingPath)) File.Delete(task.MediaWorkingPath);
+                    if (File.Exists(task.MediaWorkingPath + ".mp4")) File.Delete(task.MediaWorkingPath + ".mp4");
+                    if (File.Exists(task.MediaWorkingPath + ".idmlite.part")) File.Delete(task.MediaWorkingPath + ".idmlite.part");
                 }
                 string meta = task.FullPath + ".idmlite.meta";
                 if (File.Exists(meta))
@@ -196,6 +200,7 @@ public class DownloadQueueManager : IDisposable
         }
 
         SaveQueue();
+        AppLogger.Info("QUEUE", $"Task removed | Id={task.Id} | File='{task.FileName}' | DeleteFiles={deleteFiles}");
         TaskRemoved?.Invoke(this, task);
     }
 
@@ -289,19 +294,11 @@ public class DownloadQueueManager : IDisposable
             // Normalize GitHub /blob/ and /raw/ links
             task.Url = SegmentedDownloader.NormalizeGitHubRawUrl(task.Url);
 
-            // If task URL is an ephemeral googlevideo stream and we have a YouTube watch/shorts referer, recover the original YouTube watch URL
-            if (task.Url.Contains("googlevideo.com", StringComparison.OrdinalIgnoreCase))
-            {
-                if (!string.IsNullOrEmpty(task.Referer) &&
-                    (task.Referer.Contains("youtube.com/watch", StringComparison.OrdinalIgnoreCase) ||
-                     task.Referer.Contains("youtube.com/shorts/", StringComparison.OrdinalIgnoreCase) ||
-                     task.Referer.Contains("youtu.be/", StringComparison.OrdinalIgnoreCase)))
-                {
-                    task.Url = task.Referer;
-                }
-            }
+            // Recover the original social platform URL when a raw CDN fragment (googlevideo, fbcdn, tiktokcdn) was handed off with a social Referer
+            task.Url = MediaUrl.RecoverSocialPageUrl(task.Url, task.Referer);
 
             task.Status = DownloadStatus.Connecting;
+            AppLogger.Info("QUEUE", $"Executing task | Id={task.Id} | File='{task.FileName}' | Social={task.IsSocialVideo} | HLS={task.IsHls} | Direct={task.IsDirect} | Url='{AppLogger.SanitizeUrl(task.Url)}'");
             TaskUpdated?.Invoke(this, task);
 
             if ((task.IsSocialVideo || task.IsHls) && YtDlpHelper.IsAvailable)
@@ -373,6 +370,7 @@ public class DownloadQueueManager : IDisposable
                                            !string.IsNullOrWhiteSpace(task.FallbackStreamUrl) &&
                                            task.FallbackStreamUrl.StartsWith("http", StringComparison.OrdinalIgnoreCase))
                 {
+                    AppLogger.Warn("QUEUE", $"YtDlpEngine failed for '{task.FileName}', switching to FallbackStreamUrl | {ex.Message}");
                     ytDlp.Dispose();
                     task.YtDlpEngine = null;
                     task.FileName = UniversalVideoDownloader.EnsureMp4Extension(task.FileName);
@@ -611,6 +609,7 @@ public class DownloadQueueManager : IDisposable
                 task.Status = DownloadStatus.Error;
                 task.ErrorMessage = "Doğrulama Başarısız (Özet uyuşmazlığı)";
                 task.IsVerified = false;
+                AppLogger.Error("QUEUE", $"Checksum mismatch | Id={task.Id} | File='{task.FileName}' | Expected={task.ExpectedChecksum} | Actual={task.ActualChecksum}");
             }
             else
             {
@@ -623,12 +622,16 @@ public class DownloadQueueManager : IDisposable
                         if (actualOutput != null)
                         {
                             string name = task.UniversalVideoEngine?.SuggestedTitle ?? task.FileName;
-                            task.FileName = Path.ChangeExtension(name, Path.GetExtension(output));
+                            string outExt = Path.GetExtension(output);
+                            if (!string.IsNullOrEmpty(outExt) && !outExt.Equals(".IDMLDownload", StringComparison.OrdinalIgnoreCase))
+                                task.FileName = Path.ChangeExtension(name, outExt);
+                            else if (task.UniversalVideoEngine?.SuggestedTitle != null)
+                                task.FileName = Path.ChangeExtension(name, Path.GetExtension(task.FileName));
                         }
                         ReserveFinalName(task);
                         task.ReadyOutput = output;
                         RecoveryStore.SaveTask(task);
-                        File.Move(output, task.FullPath, overwrite: false);
+                        MoveFileWithRetry(output, task.FullPath);
                         task.ReadyOutput = null;
                     }
                     else if (actualOutput != null)
@@ -638,6 +641,7 @@ public class DownloadQueueManager : IDisposable
                     }
                     task.Status = DownloadStatus.Completed;
                 }
+                AppLogger.Info("QUEUE", $"Task completed | Id={task.Id} | Path='{task.FullPath}' | Bytes={task.DownloadedSize} | Verified={task.IsVerified}");
             }
 
             SaveQueue();
@@ -649,19 +653,26 @@ public class DownloadQueueManager : IDisposable
             task.Status = DownloadStatus.Paused;
             task.SpeedBytesPerSec = 0;
             task.TimeRemaining = null;
+            AppLogger.Info("QUEUE", $"Task paused by user | Id={task.Id} | File='{task.FileName}'");
             TaskUpdated?.Invoke(this, task);
         }
         catch (Exception ex)
         {
             task.Status = DownloadStatus.Error;
             task.ErrorMessage = ex.Message;
-            bool transient = ex is TimeoutException or OperationCanceledException ||
+            bool isTransientIo = ex is IOException ioEx &&
+                                 ex is not FileNotFoundException &&
+                                 ex is not DirectoryNotFoundException &&
+                                 ioEx.HResult is not (unchecked((int)0x80070070)) and not (unchecked((int)0x80070027));
+            bool transient = ex is TimeoutException or OperationCanceledException or System.Net.Sockets.SocketException ||
+                isTransientIo ||
                 ex is HttpRequestException http && (http.StatusCode == null || (int)http.StatusCode is 408 or 429 or >= 500);
             task.ResumeOnRestart = transient;
             task.RetryCount++;
             task.RetryAfterUtc = transient ? DateTime.UtcNow.AddSeconds(Math.Min(60, task.RetryCount * 5)) : null;
             task.SpeedBytesPerSec = 0;
             task.TimeRemaining = null;
+            AppLogger.Error("QUEUE", $"Task failed | Id={task.Id} | File='{task.FileName}' | Transient={transient} | Retry={task.RetryCount} | Url='{AppLogger.SanitizeUrl(task.Url)}'", ex);
             TaskUpdated?.Invoke(this, task);
         }
         finally
@@ -701,7 +712,7 @@ public class DownloadQueueManager : IDisposable
             {
                 ReserveFinalName(task);
                 RecoveryStore.SaveTask(task);
-                File.Move(output, task.FullPath, overwrite: false);
+                MoveFileWithRetry(output, task.FullPath);
             }
             task.ReadyOutput = null;
             task.Status = DownloadStatus.Completed;
@@ -709,8 +720,31 @@ public class DownloadQueueManager : IDisposable
             task.RetryAfterUtc = null;
         }
         SaveQueue();
+        AppLogger.Info("QUEUE", $"Recovered completed publication | Id={task.Id} | Path='{task.FullPath}'");
         TaskCompleted?.Invoke(this, task);
         TaskUpdated?.Invoke(this, task);
+    }
+
+    private static void MoveFileWithRetry(string source, string destination)
+    {
+        for (int attempt = 1; attempt <= 5; attempt++)
+        {
+            try
+            {
+                File.Move(source, destination, overwrite: false);
+                return;
+            }
+            catch (IOException) when (attempt < 5)
+            {
+                AppLogger.Warn("IO", $"File lock during finalize rename (attempt {attempt}/5), retrying | '{Path.GetFileName(source)}' -> '{Path.GetFileName(destination)}'");
+                Thread.Sleep(attempt * 200);
+            }
+            catch (UnauthorizedAccessException) when (attempt < 5)
+            {
+                AppLogger.Warn("IO", $"Temporary access lock during finalize rename (attempt {attempt}/5), retrying | '{Path.GetFileName(source)}' -> '{Path.GetFileName(destination)}'");
+                Thread.Sleep(attempt * 200);
+            }
+        }
     }
 
     private void ReserveFinalName(DownloadTask task)

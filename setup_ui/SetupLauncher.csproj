@@ -1,0 +1,23 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net9.0-windows</TargetFramework>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <UseWPF>true</UseWPF>
+    <RootNamespace>IDMLite.SetupLauncher</RootNamespace>
+    <AssemblyName>IDMLiteSetup</AssemblyName>
+    <ApplicationIcon>..\ui\app_icon.ico</ApplicationIcon>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <Version>1.0.4</Version>
+    <AssemblyTitle>IDMLite Setup v1.0.4</AssemblyTitle>
+    <Product>IDMLite</Product>
+    <Company>IDMLite Project</Company>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Resource Include="..\ui\app_icon.ico" Link="app_icon.ico" />
+  </ItemGroup>
+
+</Project>

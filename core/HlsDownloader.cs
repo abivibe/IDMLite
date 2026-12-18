@@ -489,40 +489,7 @@ public class HlsDownloader : IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(25));
         string content = await res.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-        if (!content.Contains("#EXT-X-STREAM-INF"))
-        {
-            return url; // It is already a media playlist
-        }
-
-        // Master playlist: find stream with highest bandwidth
-        string[] lines = content.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-        long maxBandwidth = -1;
-        string bestUri = string.Empty;
-
-        for (int i = 0; i < lines.Length; i++)
-        {
-            if (lines[i].StartsWith("#EXT-X-STREAM-INF"))
-            {
-                long bandwidth = ExtractBandwidth(lines[i]);
-                if (i + 1 < lines.Length && !lines[i + 1].StartsWith("#"))
-                {
-                    string candidate = lines[i + 1].Trim();
-                    if (bandwidth > maxBandwidth || string.IsNullOrEmpty(bestUri))
-                    {
-                        maxBandwidth = bandwidth;
-                        bestUri = candidate;
-                    }
-                }
-            }
-        }
-
-        if (!string.IsNullOrEmpty(bestUri))
-        {
-            var baseUri = new Uri(url);
-            return new Uri(baseUri, bestUri).ToString();
-        }
-
-        return url;
+        return RustEngine.Playlist(content, url, true).FirstOrDefault() ?? url;
     }
 
     private async Task<List<string>> ParseSegmentUrlsAsync(string playlistUrl, CancellationToken ct)
@@ -532,52 +499,7 @@ public class HlsDownloader : IDisposable
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
         timeout.CancelAfter(TimeSpan.FromSeconds(25));
         string content = await res.Content.ReadAsStringAsync(timeout.Token).ConfigureAwait(false);
-        var list = new List<string>();
-        var baseUri = new Uri(playlistUrl);
-        string? initSegmentUrl = null;
-
-        string[] lines = content.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries);
-        foreach (var line in lines)
-        {
-            string trimmed = line.Trim();
-            if (trimmed.StartsWith("#EXT-X-MAP:", StringComparison.OrdinalIgnoreCase))
-            {
-                var match = Regex.Match(trimmed, @"URI=""([^""]+)""");
-                if (match.Success)
-                {
-                    initSegmentUrl = new Uri(baseUri, match.Groups[1].Value).ToString();
-                }
-            }
-            else if (!string.IsNullOrWhiteSpace(trimmed) && !trimmed.StartsWith("#"))
-            {
-                var fullUri = new Uri(baseUri, trimmed);
-                list.Add(fullUri.ToString());
-            }
-        }
-
-        if (!string.IsNullOrEmpty(initSegmentUrl))
-        {
-            list.Insert(0, initSegmentUrl);
-        }
-
-        return list;
-    }
-
-    private long ExtractBandwidth(string line)
-    {
-        try
-        {
-            int idx = line.IndexOf("BANDWIDTH=", StringComparison.OrdinalIgnoreCase);
-            if (idx >= 0)
-            {
-                int start = idx + "BANDWIDTH=".Length;
-                int end = line.IndexOfAny(new[] { ',', ' ' }, start);
-                string val = end > start ? line.Substring(start, end - start) : line.Substring(start);
-                if (long.TryParse(val, out long bw)) return bw;
-            }
-        }
-        catch { }
-        return 0;
+        return RustEngine.Playlist(content, playlistUrl, false);
     }
 
     public void Pause() => _cts?.Cancel();

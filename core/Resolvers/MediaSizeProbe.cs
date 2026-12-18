@@ -7,10 +7,7 @@ namespace IDMLite.Core.Resolvers;
 
 public static class MediaSizeProbe
 {
-    private static readonly HttpClient HttpClient = new(new HttpClientHandler
-    {
-        AllowAutoRedirect = true
-    })
+    private static readonly HttpClient HttpClient = new(new RustResolverHandler())
     {
         Timeout = TimeSpan.FromSeconds(6)
     };
@@ -119,7 +116,7 @@ public static class MediaSizeProbe
         return 0;
     }
 
-    public static async Task<long?> ProbeUrlSizeAsync(string streamUrl, CancellationToken cancellationToken = default)
+    public static async Task<long?> ProbeUrlSizeAsync(string streamUrl, CancellationToken cancellationToken = default, string? referer = null, string? userAgent = null)
     {
         if (string.IsNullOrWhiteSpace(streamUrl)) return null;
 
@@ -128,31 +125,64 @@ public static class MediaSizeProbe
             return await ProbeHlsSizeAsync(streamUrl, cancellationToken).ConfigureAwait(false);
         }
 
+        string ua = string.IsNullOrWhiteSpace(userAgent)
+            ? "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+            : userAgent;
+
+        using var raceCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        var headTask = ProbeHeadAsync(streamUrl, ua, referer, raceCts.Token);
+        var rangeTask = ProbeRangeAsync(streamUrl, ua, referer, raceCts.Token);
+
+        var remaining = new List<Task<long?>> { headTask, rangeTask };
+        while (remaining.Count > 0)
+        {
+            var finished = await Task.WhenAny(remaining).ConfigureAwait(false);
+            remaining.Remove(finished);
+            try
+            {
+                long? size = await finished.ConfigureAwait(false);
+                if (size.HasValue && size.Value > 0)
+                {
+                    raceCts.Cancel();
+                    return size.Value;
+                }
+            }
+            catch { }
+        }
+        return null;
+    }
+
+    private static async Task<long?> ProbeHeadAsync(string streamUrl, string ua, string? referer, CancellationToken ct)
+    {
         try
         {
             using var headReq = new HttpRequestMessage(HttpMethod.Head, streamUrl);
-            headReq.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) IDMLite/1.0");
-            using var headResp = await HttpClient.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-
+            headReq.Headers.UserAgent.ParseAdd(ua);
+            if (!string.IsNullOrWhiteSpace(referer) && Uri.TryCreate(referer, UriKind.Absolute, out var refUri))
+                headReq.Headers.Referrer = refUri;
+            using var headResp = await HttpClient.SendAsync(headReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
             if (headResp.IsSuccessStatusCode && headResp.Content.Headers.ContentLength.HasValue && headResp.Content.Headers.ContentLength.Value > 0)
-            {
                 return headResp.Content.Headers.ContentLength.Value;
-            }
+        }
+        catch { }
+        return null;
+    }
 
-            // Fallback Range: bytes=0-0
+    private static async Task<long?> ProbeRangeAsync(string streamUrl, string ua, string? referer, CancellationToken ct)
+    {
+        try
+        {
             using var rangeReq = new HttpRequestMessage(HttpMethod.Get, streamUrl);
             rangeReq.Headers.Range = new RangeHeaderValue(0, 0);
-            rangeReq.Headers.UserAgent.ParseAdd("Mozilla/5.0 (Windows NT 10.0; Win64; x64) IDMLite/1.0");
-            using var rangeResp = await HttpClient.SendAsync(rangeReq, HttpCompletionOption.ResponseHeadersRead, cancellationToken).ConfigureAwait(false);
-
-            if (rangeResp.Content.Headers.ContentRange?.Length.HasValue == true)
-            {
+            rangeReq.Headers.UserAgent.ParseAdd(ua);
+            if (!string.IsNullOrWhiteSpace(referer) && Uri.TryCreate(referer, UriKind.Absolute, out var refUri))
+                rangeReq.Headers.Referrer = refUri;
+            using var rangeResp = await HttpClient.SendAsync(rangeReq, HttpCompletionOption.ResponseHeadersRead, ct).ConfigureAwait(false);
+            if (rangeResp.Content.Headers.ContentRange?.Length.HasValue == true && rangeResp.Content.Headers.ContentRange.Length.Value > 0)
                 return rangeResp.Content.Headers.ContentRange.Length.Value;
-            }
-            if (rangeResp.Content.Headers.ContentLength.HasValue && rangeResp.Content.Headers.ContentLength.Value > 0)
-            {
+            if (rangeResp.StatusCode == System.Net.HttpStatusCode.OK &&
+                rangeResp.Content.Headers.ContentLength.HasValue && rangeResp.Content.Headers.ContentLength.Value > 0)
                 return rangeResp.Content.Headers.ContentLength.Value;
-            }
         }
         catch { }
         return null;

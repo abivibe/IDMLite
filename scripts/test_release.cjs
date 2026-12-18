@@ -21,8 +21,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       await pause(250);
       try { const response = await fetch(endpoint, { signal: AbortSignal.timeout(1000) }); if (response.ok) { status = await response.json(); break; } } catch {}
     }
-    assert.equal(status?.appName, 'IDMLite'); assert.equal(status.version, '1.0.3');
-    console.log('PASS: published WPF app starts and serves IPC 1.0.3');
+    assert.equal(status?.appName, 'IDMLite'); assert.equal(status.version, '1.0.4');
+    console.log('PASS: published WPF app starts and serves IPC 1.0.4');
     async function nativeCall(action, payload = {}, nativeEnv = env) {
     const native = spawn(executable, ['chrome-extension://gdcnkipjepgidojhonbcfpgagchjcdci/'], { windowsHide: true, env: nativeEnv });
     const message = Buffer.from(JSON.stringify({ action, ...payload }));
@@ -37,8 +37,46 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     const size = output.readUInt32LE(0); const reply = JSON.parse(output.subarray(4, 4 + size).toString('utf8'));
     return reply;
     }
+    if (process.argv.includes('--latency')) {
+      const times = { cold: [], warm: [], largeCold: [], largeWarm: [] };
+      async function measure(count, target, paddingBytes = 0) {
+        const started = performance.now();
+        const host = spawn(executable, ['chrome-extension://gdcnkipjepgidojhonbcfpgagchjcdci/'], { windowsHide: true, env });
+        const timeout = setTimeout(() => host.kill(), 15000);
+        const body = Buffer.from(JSON.stringify({action: 'checkStatus', padding: paddingBytes ? 'x'.repeat(paddingBytes) : undefined}));
+        const frame = Buffer.alloc(body.length + 4);
+        frame.writeUInt32LE(body.length); body.copy(frame, 4);
+        const chunks = host.stdout[Symbol.asyncIterator]();
+        try {
+          for (let i=0; i<count; ++i) {
+            const start = i ? performance.now() : started;
+            host.stdin.write(frame);
+            let data = Buffer.alloc(0);
+            while (data.length < 4 || data.length < 4 + data.readUInt32LE(0)) {
+              const next = await chunks.next();
+              assert(!next.done, 'persistent native host disconnected');
+              data = Buffer.concat([data, next.value]);
+            }
+            const elapsed = performance.now()-start;
+            assert.equal(data.length, 4 + data.readUInt32LE(0));
+            assert.equal(JSON.parse(data.subarray(4)).online, true);
+            if (count === 1 || i > 0) target.push(elapsed);
+          }
+        } finally { clearTimeout(timeout); host.stdin.end(); }
+      }
+      for (let i=0; i<5; i++) await measure(1, times.cold);
+      await measure(22, times.warm);
+      for (let i=0; i<5; i++) await measure(1, times.largeCold, 256*1024);
+      await measure(22, times.largeWarm, 256*1024);
+      const median = samples => Number(samples.sort((a,b)=>a-b)[samples.length >> 1].toFixed(2));
+      const metrics = { coldMedianMs: median(times.cold), warmMedianMs: median(times.warm),
+        largeColdMedianMs: median(times.largeCold), largeWarmMedianMs: median(times.largeWarm), times };
+      fs.writeFileSync(path.resolve(__dirname, '../installer/verification/native-latency-104.json'), JSON.stringify(metrics, null, 2));
+      console.log('Native checkStatus median (ms)', metrics.coldMedianMs, metrics.warmMedianMs);
+      console.log('Native checkStatus + 256 KiB median (ms)', metrics.largeColdMedianMs, metrics.largeWarmMedianMs);
+    }
     const reply = await nativeCall('checkStatus');
-    assert.equal(reply.online, true); assert.equal(reply.version, '1.0.3');
+    assert.equal(reply.online, true); assert.equal(reply.version, '1.0.4');
     console.log('PASS: native host recognizes browser origin and returns valid framed JSON');
     const auth = await nativeCall('getAuth');
     assert.equal(auth.success, false); assert.equal(auth.token, undefined);
@@ -69,7 +107,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       const warm = await nativeCall('preview', body); const warmMs = Date.now() - start;
       assert.equal(warm.success, true); assert.ok(warmMs < 1000, 'Warm metadata should not run extraction again');
       assert.equal(warm.preview.Cookies, null); assert.ok(warm.preview.Streams.every(stream => stream.Url === body.url));
-      fs.writeFileSync(path.resolve(__dirname, '../installer/verification/preview-live-1.0.3.json'), JSON.stringify({ coldMs, warmMs, warmSize: warm.preview.FileSize, noCredentialsInBrowserCache: true }, null, 2));
+      fs.writeFileSync(path.resolve(__dirname, '../installer/verification/preview-live-1.0.4.json'), JSON.stringify({ coldMs, warmMs, warmSize: warm.preview.FileSize, noCredentialsInBrowserCache: true }, null, 2));
       console.log(`PASS: published preview endpoint warms public YouTube metadata (${coldMs} ms cold, ${warmMs} ms warm)`);
     }
     if (process.argv.includes('--occupied-port')) {

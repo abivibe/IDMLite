@@ -6,7 +6,7 @@ namespace IDMLite.Core;
 public static class TorrentSource
 {
     private const int MetadataLimit = 16 * 1024 * 1024;
-    private static readonly HttpClient Client = new(new HttpClientHandler { UseCookies = false, AllowAutoRedirect = false })
+    private static readonly HttpClient Client = new(new RustResolverHandler(false))
     {
         MaxResponseContentBufferSize = MetadataLimit
     };

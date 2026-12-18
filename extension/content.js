@@ -105,21 +105,65 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
   const activeBodyBadges = new Set();
   let lastRefreshedTikTokVideo = null;
 
-  function tikTokPaintedRect(video) {
+  function isFacebookHost() {
+    return /(^|\.)facebook\.com$/i.test(window.location.hostname) || /(^|\.)fb\.watch$/i.test(window.location.hostname);
+  }
+
+  function extractFacebookVideoUrl(video) {
+    try {
+      const container = video?.closest?.("article, [role='article'], [role='dialog'], [data-pagelet*='Watch'], [data-pagelet*='Reel'], [data-pagelet*='FeedUnit']");
+      const link = container?.querySelector?.("a[href*='/videos/'], a[href*='/reel/'], a[href*='/reels/'], a[href*='watch/?v='], a[href*='watch?v='], a[href*='/share/v/'], a[href*='/share/r/']");
+      if (link && link.href) return link.href;
+    } catch (e) {}
+    return window.location.href;
+  }
+
+  function warmPreviewForVideo(video, explicitUrl = "") {
+    try {
+      let targetUrl = explicitUrl;
+      if (!targetUrl) {
+        const host = window.location.hostname.toLowerCase();
+        if (host.includes("tiktok.com")) {
+          targetUrl = extractTikTokVideoTarget(video)?.permalink || "";
+        } else if (isFacebookHost()) {
+          targetUrl = extractFacebookVideoUrl(video);
+        } else if (host.includes("instagram.com")) {
+          const ig = extractInstagramVideoTarget(video);
+          targetUrl = ig?.shortcode ? `https://www.instagram.com/reel/${ig.shortcode}/` : (ig?.targetPostUrl || window.location.href);
+        } else if (host.includes("youtube.com") || host.includes("youtu.be")) {
+          targetUrl = window.location.href;
+        } else if (host.includes("x.com") || host.includes("twitter.com")) {
+          const article = video?.closest?.("article");
+          const statusLink = article?.querySelector?.("a[href*='/status/']");
+          targetUrl = statusLink?.href || window.location.href;
+        }
+      }
+      if (!targetUrl || !/^https?:\/\//i.test(targetUrl)) return;
+      const existing = video ? videoBadgeMap.get(video) : null;
+      const now = Date.now();
+      if (existing && existing.previewUrl === targetUrl && now - (existing.previewAt || 0) < 30000) return;
+      if (existing) { existing.previewUrl = targetUrl; existing.previewAt = now; }
+      chrome.runtime.sendMessage({ action: "warmPreview", url: targetUrl }, () => { void chrome.runtime.lastError; });
+    } catch (e) {}
+  }
+
+  function getClippedVideoRect(video, isTikTok) {
     const box = video.getBoundingClientRect();
     let left = box.left, top = box.top, width = box.width, height = box.height;
-    const style = getComputedStyle(video);
-    if (video.videoWidth > 0 && video.videoHeight > 0 && /^(contain|scale-down)$/.test(style.objectFit)) {
-      let scale = Math.min(width / video.videoWidth, height / video.videoHeight);
-      if (style.objectFit === 'scale-down') scale = Math.min(1, scale);
-      const paintedWidth = video.videoWidth * scale, paintedHeight = video.videoHeight * scale;
-      const position = style.objectPosition.split(/\s+/);
-      const offset = (value, spare) => value?.endsWith('%') ? spare * parseFloat(value) / 100 : value?.endsWith('px') ? parseFloat(value) : spare / 2;
-      left += offset(position[0], width - paintedWidth); top += offset(position[1], height - paintedHeight);
-      width = paintedWidth; height = paintedHeight;
+    if (isTikTok) {
+      const style = getComputedStyle(video);
+      if (video.videoWidth > 0 && video.videoHeight > 0 && /^(contain|scale-down)$/.test(style.objectFit)) {
+        let scale = Math.min(width / video.videoWidth, height / video.videoHeight);
+        if (style.objectFit === 'scale-down') scale = Math.min(1, scale);
+        const paintedWidth = video.videoWidth * scale, paintedHeight = video.videoHeight * scale;
+        const position = style.objectPosition.split(/\s+/);
+        const offset = (value, spare) => value?.endsWith('%') ? spare * parseFloat(value) / 100 : value?.endsWith('px') ? parseFloat(value) : spare / 2;
+        left += offset(position[0], width - paintedWidth); top += offset(position[1], height - paintedHeight);
+        width = paintedWidth; height = paintedHeight;
+      }
     }
     let right = Math.min(window.innerWidth, left + width), bottom = Math.min(window.innerHeight, top + height);
-    left = Math.max(0, left); top = Math.max(60, top);
+    left = Math.max(0, left); top = Math.max(isTikTok ? 60 : 0, top);
     for (let parent = video.parentElement; parent && parent !== document.body; parent = parent.parentElement) {
       const css = getComputedStyle(parent), rect = parent.getBoundingClientRect();
       if (/(hidden|clip|auto|scroll)/.test(css.overflowX)) { left = Math.max(left, rect.left); right = Math.min(right, rect.right); }
@@ -133,51 +177,74 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
     return (video.closest('[id*="xgwrapper-"]')?.id || '') + '|' + (root?.querySelector('a[href*="/video/"]')?.getAttribute('href') || '') + '|' + (video.currentSrc || video.src || '');
   }
 
+  function applyStyleIfChanged(el, prop, value, cache) {
+    if (cache[prop] !== value) {
+      el.style[prop] = value;
+      cache[prop] = value;
+    }
+  }
+
   function syncAllBadgePositions() {
     const isTikTok = window.location.hostname.includes("tiktok.com");
+    const isFacebook = isFacebookHost();
+    const vw = window.innerWidth;
+    const vh = window.innerHeight;
     for (const entry of activeBodyBadges) {
       const video = entry.video;
       const wrapper = entry.wrapper;
+      const cache = entry._lastStyle || (entry._lastStyle = {});
       if (!video || !video.isConnected || !document.body.contains(video)) {
         wrapper.remove();
         activeBodyBadges.delete(entry);
         continue;
       }
-      const gridVideo = video.closest('[data-e2e="user-post-item"], [data-e2e="search-card-video-container"]');
+      const gridVideo = isTikTok ? video.closest('[data-e2e="user-post-item"], [data-e2e="search-card-video-container"]') : null;
       if (isTikTok && !gridVideo && activeTikTokVideo && video !== activeTikTokVideo) {
-        wrapper.style.display = 'none'; entry.dropdown.classList.remove('idmlite-show'); continue;
+        applyStyleIfChanged(wrapper, 'display', 'none', cache);
+        if (entry.dropdown) entry.dropdown.classList.remove('idmlite-show');
+        continue;
       }
-      const rect = isTikTok ? tikTokPaintedRect(video) : video.getBoundingClientRect();
+
+      const rawBox = video.getBoundingClientRect();
+      const dropdownOpen = !!(entry.dropdown && entry.dropdown.classList.contains('idmlite-show'));
+      const identity = isTikTok ? tikTokDomIdentity(video) : '';
+      if (isTikTok && entry.identity && entry.identity !== identity) {
+        if (entry.dropdown) entry.dropdown.classList.remove('idmlite-show');
+        wrapper._lockedTikTokData = null;
+      }
+      if (isTikTok) entry.identity = identity;
+
+      const geoKey = `${Math.round(rawBox.left)}|${Math.round(rawBox.top)}|${Math.round(rawBox.width)}|${Math.round(rawBox.height)}|${video.videoWidth}x${video.videoHeight}|${vw}x${vh}`;
+      if (!dropdownOpen && entry._lastGeoKey === geoKey && cache.display) {
+        continue;
+      }
+      entry._lastGeoKey = geoKey;
+
+      const rect = (isTikTok || isFacebook) ? getClippedVideoRect(video, isTikTok) : rawBox;
+      const topPos = isTikTok ? Math.max(66, Math.round(rect.top + 14)) : Math.max(12, Math.round(rect.top + 12));
       const isVisible = rect.width >= 100 && rect.height >= 80 &&
-                        rect.bottom > 60 && rect.top < window.innerHeight - 60 &&
-                        rect.right > 50 && rect.left < window.innerWidth - 50 &&
+                        rect.bottom >= topPos + 36 && rect.top < vh - 48 &&
+                        rect.right > 50 && rect.left < vw - 50 &&
                         (!isTikTok || gridVideo || !activeTikTokVideo || video === activeTikTokVideo);
       if (!isVisible) {
-        wrapper.style.display = "none";
+        applyStyleIfChanged(wrapper, 'display', 'none', cache);
         if (entry.dropdown) entry.dropdown.classList.remove("idmlite-show");
         continue;
       }
-      wrapper.style.display = "block";
-      wrapper.style.visibility = "visible";
-      wrapper.style.opacity = "1";
-      wrapper.style.position = "fixed";
-      wrapper.style.zIndex = "2147483647";
-      // On TikTok, keep top below the 60px top header bar so the button is never covered
-      const topPos = isTikTok ? Math.max(66, Math.round(rect.top + 14)) : Math.max(12, Math.round(rect.top + 12));
-      wrapper.style.top = `${topPos}px`;
-      const rightPos = window.innerWidth - rect.right + 16;
-      wrapper.style.right = `${Math.max(16, Math.round(rightPos))}px`;
-      wrapper.style.left = "auto";
-      if (isTikTok) {
-        wrapper.style.maxWidth = `${Math.max(0, rect.width - 24)}px`;
-        const identity = tikTokDomIdentity(video);
-        if (entry.identity && entry.identity !== identity) {
-          entry.dropdown.classList.remove('idmlite-show'); wrapper._lockedTikTokData = null;
-        }
-        entry.identity = identity;
-        if (entry.dropdown.classList.contains('idmlite-show')) {
-          entry.dropdown.style.setProperty('min-width', `${Math.min(230, window.innerWidth - 24)}px`, 'important');
-          entry.dropdown.style.setProperty('max-width', `${Math.min(320, window.innerWidth - 24)}px`, 'important');
+      applyStyleIfChanged(wrapper, 'display', 'block', cache);
+      applyStyleIfChanged(wrapper, 'visibility', 'visible', cache);
+      applyStyleIfChanged(wrapper, 'opacity', '1', cache);
+      applyStyleIfChanged(wrapper, 'position', 'fixed', cache);
+      applyStyleIfChanged(wrapper, 'zIndex', '2147483647', cache);
+      applyStyleIfChanged(wrapper, 'top', `${topPos}px`, cache);
+      const rightPos = Math.max(12, Math.min(vw - 48, Math.round(vw - rect.right + 14)));
+      applyStyleIfChanged(wrapper, 'right', `${rightPos}px`, cache);
+      applyStyleIfChanged(wrapper, 'left', 'auto', cache);
+      if (isTikTok || isFacebook) {
+        applyStyleIfChanged(wrapper, 'maxWidth', `${Math.max(0, Math.round(rect.width - 20))}px`, cache);
+        if (entry.dropdown && entry.dropdown.classList.contains('idmlite-show')) {
+          entry.dropdown.style.setProperty('min-width', `${Math.min(230, vw - 24)}px`, 'important');
+          entry.dropdown.style.setProperty('max-width', `${Math.min(320, vw - 24)}px`, 'important');
           entry.dropdown.style.setProperty('right', '0px', 'important');
           const menu = entry.dropdown.getBoundingClientRect();
           if (menu.left < 12) entry.dropdown.style.setProperty('right', `${menu.left - 12}px`, 'important');
@@ -193,11 +260,9 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
   function startBadgeRafLoop() {
     if (rafRunning) return;
     rafRunning = true;
-    let lastSync = 0;
-    function loop(now) {
+    function loop() {
       if (activeBodyBadges.size === 0) { rafRunning = false; return; }
-      if (activeBodyBadges.size > 0 && !document.hidden && now - lastSync >= 32) {
-        lastSync = now;
+      if (!document.hidden) {
         syncAllBadgePositions();
       }
       requestAnimationFrame(loop);
@@ -235,7 +300,9 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       return null;
     }
 
+    let dispatchingSyntheticClick = false;
     const interceptEvent = (e) => {
+      if (dispatchingSyntheticClick) return;
       const x = e.clientX;
       const y = e.clientY;
 
@@ -248,7 +315,7 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       }
 
       if (idmTarget) {
-        // Stop propagation so Instagram/TikTok never receives pointerdown/mousedown/click
+        // Stop propagation so Instagram/TikTok/Facebook never receives pointerdown/mousedown/click
         if (e.type === "click") {
           e.preventDefault();
         }
@@ -261,7 +328,8 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
           } else if (typeof idmTarget._downloadHandler === "function") {
             idmTarget._downloadHandler();
           } else if (typeof idmTarget.click === "function") {
-            idmTarget.click();
+            dispatchingSyntheticClick = true;
+            try { idmTarget.click(); } finally { dispatchingSyntheticClick = false; }
           }
         }
       }
@@ -278,8 +346,26 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
   let tiktokIntersectionObserver = null;
   const observedTikTokNodes = new WeakSet();
 
+  function isTikTokVideoProminentlyVisible(video) {
+    if (!video || !video.isConnected) return false;
+    const rect = video.getBoundingClientRect();
+    if (rect.width < 100 || rect.height < 100) return false;
+    const visibleTop = Math.max(0, rect.top);
+    const visibleBottom = Math.min(window.innerHeight, rect.bottom);
+    const visibleHeight = Math.max(0, visibleBottom - visibleTop);
+    return visibleHeight / Math.max(1, rect.height) >= 0.45;
+  }
+
   function refreshTikTokActiveVideoBadge(targetVid) {
     if (!targetVid || !targetVid.isConnected) return;
+    const isGridItem = !!targetVid.closest('div[data-e2e="user-post-item"], div[data-e2e="search-card-video-container"]');
+    // Never let an offscreen preloaded video hijack the active TikTok badge
+    if (!isGridItem && !isTikTokVideoProminentlyVisible(targetVid)) {
+      const centered = findViewportCenterTikTokVideo();
+      if (!centered || centered === activeTikTokVideo) return;
+      targetVid = centered;
+    }
+
     activeTikTokVideo = targetVid;
     attachVideoBadge(targetVid);
 
@@ -293,10 +379,10 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
         existing.previewUrl = target.permalink; existing.previewAt = Date.now();
         chrome.runtime.sendMessage({ action: 'warmPreview', url: target.permalink }, () => { void chrome.runtime.lastError; });
       }
-      existing.wrapper.style.display = "block";
-      existing.wrapper.style.zIndex = "2147483647";
+      existing._lastGeoKey = null;
     }
     lastRefreshedTikTokVideo = targetVid;
+    syncAllBadgePositions();
   }
 
   function initTikTokActiveVideoObserver() {
@@ -652,13 +738,15 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
   function attachVideoBadge(video) {
     if (!video || !video.isConnected) return;
     const isTikTok = window.location.hostname.includes("tiktok.com");
+    const isFacebook = isFacebookHost();
     const isInstagram = window.location.hostname.includes("instagram.com");
+    const isPortalSite = isTikTok || isFacebook;
 
     let container = findBestPlayerContainer(video);
     if (!container) return;
 
     // Check if container already has our badge (if virtual scroll recycled the container, update _currentVideo!)
-    const existingBadgeInContainer = !isTikTok && container.querySelector(":scope > .idmlite-video-badge-container");
+    const existingBadgeInContainer = !isPortalSite && container.querySelector(":scope > .idmlite-video-badge-container");
     if (existingBadgeInContainer) {
       existingBadgeInContainer._currentVideo = video;
       existingBadgeInContainer.style.display = "block";
@@ -670,12 +758,14 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       const existing = videoBadgeMap.get(video);
       if (existing && existing.container && existing.wrapper && (existing.isBodyAttached ? document.body.contains(existing.wrapper) : existing.container.contains(existing.wrapper))) {
         existing.wrapper._currentVideo = video;
-        existing.wrapper.style.display = "block";
+        if (!existing.isBodyAttached) {
+          existing.wrapper.style.display = "block";
+        }
         return;
       }
     }
 
-    if (container !== document.body && container !== document.documentElement) {
+    if (!isPortalSite && container !== document.body && container !== document.documentElement) {
       if (!container.style.position || container.style.position === "static") {
         try {
           const comp = window.getComputedStyle(container);
@@ -689,10 +779,19 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
     const badgeWrapper = document.createElement("div");
     badgeWrapper.className = "idmlite-video-badge-container";
     if (isTikTok) badgeWrapper.classList.add('idmlite-tiktok-badge');
+    if (isFacebook) badgeWrapper.classList.add('idmlite-facebook-badge');
     badgeWrapper._currentVideo = video;
-    badgeWrapper.style.position = "absolute";
-    badgeWrapper.style.top = "12px";
-    badgeWrapper.style.right = "16px";
+    if (isPortalSite) {
+      badgeWrapper.style.display = "none";
+      badgeWrapper.style.position = "fixed";
+      badgeWrapper.style.top = "-9999px";
+      badgeWrapper.style.left = "auto";
+      badgeWrapper.style.right = "auto";
+    } else {
+      badgeWrapper.style.position = "absolute";
+      badgeWrapper.style.top = "12px";
+      badgeWrapper.style.right = "16px";
+    }
     badgeWrapper.style.zIndex = "2147483647";
     badgeWrapper.style.pointerEvents = "auto";
 
@@ -713,8 +812,14 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       badgeWrapper._lockedVideo = liveVid;
       if (isTikTok) {
         badgeWrapper._lockedTikTokData = extractTikTokVideoTarget(liveVid);
+        if (badgeWrapper._lockedTikTokData?.permalink) {
+          warmPreviewForVideo(liveVid, badgeWrapper._lockedTikTokData.permalink);
+        }
       } else if (isInstagram) {
         badgeWrapper._lockedInstagramData = extractInstagramVideoTarget(liveVid);
+        warmPreviewForVideo(liveVid);
+      } else {
+        warmPreviewForVideo(liveVid);
       }
     };
 
@@ -734,10 +839,11 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       const currentVid = badgeWrapper._lockedVideo || badgeWrapper._currentVideo || (container ? container.querySelector("video") : null) || video;
       populateDropdown(currentVid, dropdown, badgeWrapper._lockedTikTokData || badgeWrapper._lockedInstagramData);
       dropdown.classList.toggle("idmlite-show");
+      if (isPortalSite) syncAllBadgePositions();
     };
     badgeBtn._triggerHandler = badgeTrigger;
 
-    // Use capture phase and stop immediate propagation so TikTok/Instagram/canvas overlays cannot steal the click
+    // Use capture phase and stop immediate propagation so TikTok/Instagram/Facebook overlays cannot steal the click
     const handleBadgeClick = (e) => {
       e.preventDefault();
       e.stopPropagation();
@@ -760,9 +866,9 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
     badgeWrapper.appendChild(badgeBtn);
     badgeWrapper.appendChild(dropdown);
 
-    if (isTikTok) {
+    if (isPortalSite) {
       document.body.appendChild(badgeWrapper);
-      const entry = { video, wrapper: badgeWrapper, dropdown, container, isBodyAttached: true };
+      const entry = { video, wrapper: badgeWrapper, dropdown, container, isBodyAttached: true, _lastStyle: { display: 'none', position: 'fixed' } };
       videoBadgeMap.set(video, entry); activeBodyBadges.add(entry);
       syncAllBadgePositions(); startBadgeRafLoop();
     } else {
@@ -1038,8 +1144,8 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
                   let bestStream = null;
                   for (const v of candidateVersions) {
                     if (v && v.url && isLikelyInstagramVideoUrl(v.url)) {
-                      const w = Number(v.width || 0);
-                      const bestW = Number(bestStream?.width || 0);
+                      const w = Number(v.width || 0) * Number(v.height || 1);
+                      const bestW = Number(bestStream?.width || 0) * Number(bestStream?.height || 1);
                       if (!bestStream || w >= bestW) {
                         bestStream = v;
                       }
@@ -1674,8 +1780,8 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       const itemVideo = document.createElement("div");
       itemVideo.className = "idmlite-stream-item";
       itemVideo.innerHTML = `
-        <span class="idmlite-stream-title">🎬 En Yüksek Kalite Video İndir (MP4 HD)</span>
-        <span class="idmlite-stream-badge">1080p MP4</span>
+        <span class="idmlite-stream-title">🎬 En Yüksek Kalite Video İndir (MP4)</span>
+        <span class="idmlite-stream-badge">En yüksek</span>
       `;
       itemVideo._downloadHandler = () => {
         dropdown.classList.remove("idmlite-show");
@@ -1699,7 +1805,7 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       itemVideo.className = "idmlite-stream-item";
       const vidBadge = igData.directStreamSize > 0 ? formatBytes(igData.directStreamSize) : "Reels MP4";
       itemVideo.innerHTML = `
-        <span class="idmlite-stream-title">🎬 Instagram Video İndir (MP4 HD)</span>
+        <span class="idmlite-stream-title">🎬 Instagram Video İndir (MP4)</span>
         <span class="idmlite-stream-badge">${vidBadge}</span>
       `;
       itemVideo._downloadHandler = () => {
@@ -1821,13 +1927,35 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       return;
     }
 
+    if (isFacebookHost()) {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "idmlite-stream-item";
+      item.innerHTML = `
+        <span class="idmlite-stream-title">🎬 Facebook Video İndir (MP4)</span>
+        <span class="idmlite-stream-badge">Facebook MP4</span>
+      `;
+      item._downloadHandler = () => {
+        dropdown.classList.remove("idmlite-show");
+        const targetUrl = extractFacebookVideoUrl(video);
+        triggerDownload(targetUrl, "video", pageTitle, 0);
+      };
+      item.addEventListener("click", (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        item._downloadHandler();
+      }, true);
+      dropdown.appendChild(item);
+      return;
+    }
+
     // Generic Website: Find the SINGLE best video stream
     const candidateStreams = [];
 
     // Direct video element sources
     const src = video.currentSrc || video.src;
     if (src && !src.startsWith("blob:") && !src.startsWith("data:")) {
-      candidateStreams.push({ url: src, type: "direct", size: extractSizeFromUrl(src) });
+      candidateStreams.push({ url: src, type: "direct", width: video.videoWidth, height: video.videoHeight, size: extractSizeFromUrl(src) });
     }
 
     // Source tags inside video
@@ -1835,7 +1963,7 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
     sourceElements.forEach((s) => {
       const sUrl = s.src;
       if (sUrl && !candidateStreams.some((x) => x.url === sUrl) && !sUrl.startsWith("blob:")) {
-        candidateStreams.push({ url: sUrl, type: "source", size: extractSizeFromUrl(sUrl) });
+        candidateStreams.push({ url: sUrl, type: "source", height: parseInt(s.getAttribute("size") || s.getAttribute("data-height") || s.getAttribute("label"), 10), size: extractSizeFromUrl(sUrl) });
       }
     });
 
@@ -1843,7 +1971,7 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
     detectedStreams.forEach((sniffed) => {
       const cleaned = cleanPlaybackUrl(sniffed.url);
       if (!candidateStreams.some((x) => x.url === cleaned)) {
-        candidateStreams.push({ url: cleaned, type: "sniffed", size: sniffed.size || extractSizeFromUrl(sniffed.url) });
+        candidateStreams.push({ url: cleaned, type: "sniffed", height: sniffed.resolution, size: sniffed.size || extractSizeFromUrl(sniffed.url) });
       }
     });
 
@@ -1873,26 +2001,24 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       candidateStreams.push({ url: metaVideo.content, type: "meta_video", size: 0 });
     }
 
-    // Select the single highest quality video URL
-    let bestVideo = null;
-    const directVideoStreams = candidateStreams.filter(s =>
-      s.url.includes(".mp4") || s.url.includes(".webm") || s.url.includes(".mkv") || s.url.includes(".mov") || s.url.includes(".flv")
-    );
-    if (directVideoStreams.length > 0) {
-      directVideoStreams.sort((a, b) => (b.size || 0) - (a.size || 0));
-      bestVideo = directVideoStreams[0];
-    }
-
-    if (!bestVideo) {
-      const hlsStream = candidateStreams.find(s => s.url.includes(".m3u8") || s.url.includes(".mpd"));
-      if (hlsStream) {
-        bestVideo = hlsStream;
-      }
-    }
-
-    if (!bestVideo && candidateStreams.length > 0) {
-      bestVideo = candidateStreams[0];
-    }
+    // Adaptive manifests expose renditions beyond the one playing in the tab.
+    const rank = stream => {
+      const url = stream.url;
+      const adaptive = /\.(?:m3u8|mpd)(?:[?#]|$)/i.test(url);
+      const master = adaptive && /(?:master|manifest|multivariant)/i.test(url);
+      const dimensions = url.match(/(?:^|[^\d])(\d{3,5})x(\d{3,5})(?!\d)/i);
+      const label = url.match(/(?:^|[^\d])(\d{3,4})p(?:\d{2})?(?![a-z\d])/i);
+      const lines = stream.width && stream.height ? Math.min(stream.width, stream.height)
+        : stream.height || (dimensions ? Math.min(+dimensions[1], +dimensions[2]) : Number(label?.[1] || 0));
+      return [Number(master || (adaptive && !lines)), lines, Number(adaptive), Number(stream.type === "direct"), stream.size || 0];
+    };
+    const ranked = candidateStreams.filter(s => !/\.ts(?:[?#]|$)/i.test(s.url))
+      .map(stream => ({stream, rank: rank(stream)}));
+    ranked.sort((a, b) => {
+      for (let i = 0; i < a.rank.length; i++) if (a.rank[i] !== b.rank[i]) return b.rank[i] - a.rank[i];
+      return 0;
+    });
+    const bestVideo = ranked[0]?.stream;
 
     const targetVideoUrl = bestVideo ? bestVideo.url : window.location.href;
     const targetVideoSize = bestVideo ? (bestVideo.size || extractSizeFromUrl(bestVideo.url)) : 0;
@@ -1980,8 +2106,9 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
     return bytes.toFixed(1) + " " + units[i];
   }
 
-  // Downloadable file extensions regex (Archives, Executables, Audio, Video, Documents, Images)
-  const DOWNLOAD_EXTENSIONS_REGEX = /\.(zip|rar|7z|tar|gz|tgz|bz2|tbz2|xz|txz|iso|dmg|bin|cue|img|vhd|vhdx|qcow2|exe|msi|apk|deb|rpm|appx|msix|pkg|jar|mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|mp3|wav|flac|aac|m4a|ogg|opus|wma|pdf|epub|mobi|doc|docx|xls|xlsx|ppt|pptx|txt|csv|rtf|odt|ods|odp|torrent|crx|xpi|jpg|jpeg|png|webp|gif|svg|bmp|ico|avif|tiff|tif|heic|heif|psd|ai|eps)(\?.*)?$/i;
+  // Downloadable file extensions regex (Archives, Executables, Audio, Video, Documents — Images excluded so browser saves them natively)
+  const IMAGE_EXTENSIONS_REGEX = /\.(?:jpe?g|jfif|pjpeg|pjp|png|apng|gif|webp|svg|svgz|bmp|dib|ico|cur|avif|heic|heif|tiff?|jxl|jp2|j2k|jpf|jpx|raw|cr2|cr3|nef|nrw|arw|srf|sr2|dng|orf|rw2|pef|raf|psd|psb|ai|eps|tga|dds|exr|hdr|pcx|xbm|xpm|wbmp|ppm|pgm|pbm|pnm|icns)(?:$|[?#])/i;
+  const DOWNLOAD_EXTENSIONS_REGEX = /\.(zip|rar|7z|tar|gz|tgz|bz2|tbz2|xz|txz|iso|dmg|bin|cue|img|vhd|vhdx|qcow2|exe|msi|apk|deb|rpm|appx|msix|pkg|jar|mp4|mkv|avi|mov|wmv|flv|webm|m4v|ts|mp3|wav|flac|aac|m4a|ogg|opus|wma|pdf|epub|mobi|doc|docx|xls|xlsx|ppt|pptx|txt|csv|rtf|odt|ods|odp|torrent|crx|xpi)(\?.*)?$/i;
   const DOWNLOAD_PARAM_REGEX = /(?:^|[?&])(?:download|export=download|response-content-disposition=attachment|action=download|dl=1)(?:[&=]|$)/i;
 
   function normalizeGitHubRawUrl(rawUrl) {
@@ -2029,7 +2156,7 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       if (rawBtn) {
         const rawCandidate = rawBtn.href || window.location.href;
         const normalizedRaw = normalizeGitHubRawUrl(rawCandidate);
-        if (normalizedRaw && normalizedRaw.includes("raw.githubusercontent.com")) {
+        if (normalizedRaw && normalizedRaw.includes("raw.githubusercontent.com") && !IMAGE_EXTENSIONS_REGEX.test(normalizedRaw)) {
           e.preventDefault();
           e.stopPropagation();
           e.stopImmediatePropagation();
@@ -2089,6 +2216,10 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       if (IDMLITE_BROWSER_TRIGGER_HOSTS.test(urlObj.hostname)) return;
 
       const hasDownloadAttr = anchor.hasAttribute("download");
+      const downloadAttrName = anchor.getAttribute("download") || "";
+      if (IMAGE_EXTENSIONS_REGEX.test(urlObj.pathname) || IMAGE_EXTENSIONS_REGEX.test(downloadAttrName)) {
+        return;
+      }
       const isDownloadExt = DOWNLOAD_EXTENSIONS_REGEX.test(urlObj.pathname);
       const isDownloadParam = DOWNLOAD_PARAM_REGEX.test(urlObj.search) || /[?&]raw=(?:1|true)(?:&|$)/i.test(urlObj.search);
 

@@ -49,7 +49,9 @@ public class UniversalVideoDownloader : IDisposable
     public UniversalVideoDownloader(string url, string destinationPath, SpeedLimiter? speedLimiter = null)
     {
         Url = url;
-        DestinationPath = EnsureMp4Extension(destinationPath);
+        DestinationPath = destinationPath.EndsWith(".IDMLDownload", StringComparison.OrdinalIgnoreCase)
+            ? destinationPath
+            : EnsureMp4Extension(destinationPath);
         FinalDestinationPath = DestinationPath;
         SpeedLimiter = speedLimiter ?? new SpeedLimiter(0);
     }
@@ -73,6 +75,9 @@ public class UniversalVideoDownloader : IDisposable
                url.Contains("googlevideo.com", StringComparison.OrdinalIgnoreCase) ||
                url.Contains("instagram.com", StringComparison.OrdinalIgnoreCase) ||
                url.Contains("cdninstagram.com", StringComparison.OrdinalIgnoreCase) ||
+               url.Contains("facebook.com", StringComparison.OrdinalIgnoreCase) ||
+               url.Contains("fb.watch", StringComparison.OrdinalIgnoreCase) ||
+               url.Contains("fbcdn.net", StringComparison.OrdinalIgnoreCase) ||
                url.Contains("tiktok.com", StringComparison.OrdinalIgnoreCase) ||
                url.Contains("tiktokcdn.com", StringComparison.OrdinalIgnoreCase) ||
                url.Contains("twitter.com", StringComparison.OrdinalIgnoreCase) ||
@@ -262,9 +267,14 @@ public class UniversalVideoDownloader : IDisposable
             {
                 throw;
             }
-            catch (HttpRequestException) { throw; }
-            catch
+            catch (HttpRequestException httpEx) when (!YtDlpHelper.IsAvailable)
             {
+                AppLogger.Error("VIDEO", $"UniversalVideo Stage B HTTP error (no yt-dlp fallback) | Url='{AppLogger.SanitizeUrl(effectiveUrl)}'", httpEx);
+                throw;
+            }
+            catch (Exception stageBEx)
+            {
+                AppLogger.Warn("VIDEO", $"UniversalVideo Stage B failed, falling back to Stage C (yt-dlp) | Url='{AppLogger.SanitizeUrl(effectiveUrl)}' | {stageBEx.Message}");
                 try { if (File.Exists(tempDownloadPath)) File.Delete(tempDownloadPath); } catch { }
                 downloaded = false;
             }
@@ -324,8 +334,9 @@ public class UniversalVideoDownloader : IDisposable
                     }
                 }
                 catch (OperationCanceledException) { throw; }
-                catch
+                catch (Exception stageCEx)
                 {
+                    AppLogger.Warn("VIDEO", $"UniversalVideo Stage C candidate failed | Url='{AppLogger.SanitizeUrl(candidateUrl)}' | {stageCEx.Message}");
                     downloaded = false;
                 }
                 finally
@@ -344,7 +355,8 @@ public class UniversalVideoDownloader : IDisposable
         Status = DownloadStatus.Assembling;
         StatusChanged?.Invoke(this, Status);
 
-        string finalMp4Path = EnsureMp4Extension(DestinationPath);
+        bool preserveIdmlSuffix = DestinationPath.EndsWith(".IDMLDownload", StringComparison.OrdinalIgnoreCase);
+        string finalMp4Path = preserveIdmlSuffix ? DestinationPath + ".mp4" : EnsureMp4Extension(DestinationPath);
         await EnsurePlayableMp4ContainerAsync(workingFilePath, finalMp4Path, ct).ConfigureAwait(false);
 
         if (!string.Equals(workingFilePath, finalMp4Path, StringComparison.OrdinalIgnoreCase) && File.Exists(workingFilePath))
@@ -352,19 +364,40 @@ public class UniversalVideoDownloader : IDisposable
             try { File.Delete(workingFilePath); } catch { }
         }
 
-        FinalDestinationPath = finalMp4Path;
+        // 4. Fix MP4 duration header if needed
+        try
+        {
+            await Mp4Fixer.FixDurationIfNeededAsync(finalMp4Path, cancellationToken: ct).ConfigureAwait(false);
+        }
+        catch { }
+
+        if (preserveIdmlSuffix && File.Exists(finalMp4Path))
+        {
+            for (int attempt = 1; attempt <= 5; attempt++)
+            {
+                try
+                {
+                    if (File.Exists(DestinationPath)) File.Delete(DestinationPath);
+                    File.Move(finalMp4Path, DestinationPath);
+                    break;
+                }
+                catch (IOException) when (attempt < 5)
+                {
+                    await Task.Delay(attempt * 200, ct).ConfigureAwait(false);
+                }
+            }
+            FinalDestinationPath = DestinationPath;
+        }
+        else
+        {
+            FinalDestinationPath = finalMp4Path;
+        }
+
         if (File.Exists(FinalDestinationPath))
         {
             DownloadedBytes = new FileInfo(FinalDestinationPath).Length;
             TotalBytes = DownloadedBytes;
         }
-
-        // 4. Fix MP4 duration header if needed
-        try
-        {
-            await Mp4Fixer.FixDurationIfNeededAsync(FinalDestinationPath, cancellationToken: ct).ConfigureAwait(false);
-        }
-        catch { }
 
         // 5. Compute SHA-256 integrity hash
         Status = DownloadStatus.Verifying;
@@ -382,6 +415,7 @@ public class UniversalVideoDownloader : IDisposable
 
         Status = DownloadStatus.Completed;
         StatusChanged?.Invoke(this, Status);
+        AppLogger.Info("VIDEO", $"UniversalVideoDownloader completed | File='{Path.GetFileName(FinalDestinationPath)}' | Bytes={DownloadedBytes}");
         Completed?.Invoke(this, FinalDestinationPath);
     }
 

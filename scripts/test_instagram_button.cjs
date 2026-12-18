@@ -20,7 +20,8 @@ async function until(check, name) { for (let i=0;i<100;i++) { if (await check())
   const profile=path.join(root,'installer/verification/instagram-profile-'+Date.now());fs.mkdirSync(profile,{recursive:true});
   const extension=path.join(profile,'extension');fs.cpSync(path.join(root,'extension'),extension,{recursive:true});
   const background=path.join(extension,'background.js');
-  fs.writeFileSync(background,`chrome.runtime.sendNativeMessage = (name, message, callback) => {
+  fs.writeFileSync(background,`chrome.runtime.connectNative = undefined;
+chrome.runtime.sendNativeMessage = (name, message, callback) => {
     const endpoint = { checkStatus: 'status', preview: 'preview', download: 'download' }[message.action];
     if (!endpoint) { callback({ success: false }); return; }
     fetch('http://127.0.0.1:${port}/api/' + endpoint, endpoint === 'status' ? {} : {

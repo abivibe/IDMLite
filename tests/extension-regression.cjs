@@ -45,6 +45,32 @@ function fixture({ holdCancellation = false, saved = null, alreadyComplete = fal
 }
 (async () => {
   let f = fixture();
+  const ports = [];
+  const bridge = fixture().context;
+  await tick();
+  bridge.chrome.runtime.connectNative = () => {
+    const p = {sent: [], postMessage(msg) { this.sent.push(msg); }, disconnect() {},
+      onMessage: { addListener(cb){ p.respond = cb; } },
+      onDisconnect: { addListener(cb){ p.lost = cb; } }};
+    ports.push(p);
+    return p;
+  };
+  const pendingPreview = bridge.callNative({action:'preview'});
+  const click = bridge.callNative({action:'download',requestId:'one'});
+  assert.equal(ports.length, 2);
+  ports[1].respond({success:true});
+  assert.equal((await click).success,true);
+  const states = [bridge.callNative({action:'checkStatus'}),bridge.callNative({action:'checkStatus'})];
+  assert.equal(ports[1].sent.length,2);
+  ports[1].respond({online:true});
+  assert((await Promise.all(states)).every(s => s.online));
+  ports[0].respond({preview:123});
+  assert.equal((await pendingPreview).preview,123);
+  const lost = bridge.callNative({action:'download',requestId:'two'});
+  ports[0].lost();
+  assert.equal(await lost,null);
+  assert.equal(ports.flatMap(p=>p.sent).filter(m=>m.requestId==='two').length,1);
+  console.log('PASS: port reuse, status deduplication, parallel preview and no replay after disconnect');
   const item = { id: 1, state: 'in_progress', url: 'https://download123.mediafire.com/token/file.zip', filename: 'file.zip' };
   f.context.crushAndIntercept(item); await tick();
   assert.deepEqual(f.calls.pause, [1]); assert.equal(f.calls.cancel.length, 0);

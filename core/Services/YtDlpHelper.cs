@@ -171,7 +171,21 @@ public static class YtDlpHelper
         }
     }
 
+    public static string? FindNodePath() => FindBundledTool("node.exe");
+
+    public static string? FindFfprobePath() => FindBundledTool("ffprobe.exe");
+
     public static async Task<YtDlpMediaInfo?> GetMediaInfoAsync(string url, CancellationToken cancellationToken = default, string? cookies = null)
+    {
+        var result = await GetMediaInfoCoreAsync(url, cancellationToken, cookies).ConfigureAwait(false);
+        if (result == null && !string.IsNullOrWhiteSpace(cookies) && !cancellationToken.IsCancellationRequested)
+        {
+            result = await GetMediaInfoCoreAsync(url, cancellationToken, null).ConfigureAwait(false);
+        }
+        return result;
+    }
+
+    private static async Task<YtDlpMediaInfo?> GetMediaInfoCoreAsync(string url, CancellationToken cancellationToken, string? cookies)
     {
         string? exe = FindYtDlpPath();
         if (string.IsNullOrEmpty(exe)) return null;
@@ -189,7 +203,12 @@ public static class YtDlpHelper
         };
 
         using var invocation = new YtDlpInvocation(psi, url, cookies);
-        foreach (string arg in new[] { "--dump-single-json", "--no-warnings", "--skip-download", "-f", YtDlpInvocation.VideoSelector, "--", url })
+        if (MediaUrl.HasHost(url, "youtube.com", "youtu.be"))
+        {
+            psi.ArgumentList.Add("--extractor-args");
+            psi.ArgumentList.Add("youtube:skip=hls,translated_subs");
+        }
+        foreach (string arg in new[] { "--dump-single-json", "--no-warnings", "--skip-download", "--no-check-formats", "-f", YtDlpInvocation.GetVideoSelector(url), "--", url })
             psi.ArgumentList.Add(arg);
         using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
         timeout.CancelAfter(TimeSpan.FromSeconds(45));
@@ -332,8 +351,7 @@ public static class YtDlpHelper
                 // Second pass: populate formats with accurate video + audio combined sizes
                 long bestVideoSize = 0;
                 string? bestVideoUrl = null;
-                string? bestCombinedMuxedUrl = null;
-                long bestCombinedMuxedSize = 0;
+                (long Resolution, long Pixels, long Bytes) bestRank = (-1, -1, -1);
                 string bestQuality = "";
 
                 foreach (var fmt in formatsProp.EnumerateArray())
@@ -380,33 +398,18 @@ public static class YtDlpHelper
                             IsAudioOnly = !isVideo && isAudio
                         });
 
-                        if (isVideo && isAudio && fmtExt == "mp4")
+                        if (isVideo)
                         {
-                            bestCombinedMuxedUrl = fmtUrl;
-                            if ((effectiveSize ?? 0) > bestCombinedMuxedSize)
+                            long width = fmt.TryGetProperty("width", out var w) && w.ValueKind == JsonValueKind.Number && w.TryGetInt32(out int wi) ? wi : 0;
+                            long height = fmt.TryGetProperty("height", out var h) && h.ValueKind == JsonValueKind.Number && h.TryGetInt32(out int hi) ? hi : 0;
+                            var rank = (width > 0 && height > 0 ? Math.Min(width, height) : height, width * height, effectiveSize ?? 0L);
+                            if (rank.CompareTo(bestRank) > 0)
                             {
-                                bestCombinedMuxedSize = effectiveSize ?? 0;
+                                bestRank = rank;
+                                bestVideoSize = effectiveSize ?? 0;
+                                bestVideoUrl = fmtUrl;
+                                bestQuality = resolution;
                             }
-                        }
-
-                        if (isVideo && (effectiveSize ?? 0) > bestVideoSize)
-                        {
-                            bestVideoSize = effectiveSize ?? 0;
-                            bestVideoUrl = fmtUrl;
-                            if (!string.IsNullOrEmpty(resolution)) bestQuality = resolution;
-                        }
-                        else if (isVideo && bestVideoUrl == null)
-                        {
-                            bestVideoUrl = fmtUrl;
-                            if (!string.IsNullOrEmpty(resolution)) bestQuality = resolution;
-                        }
-                        else if (bestVideoUrl == null && !isAudio)
-                        {
-                            bestVideoUrl = fmtUrl;
-                        }
-                        else if (bestVideoUrl == null)
-                        {
-                            bestVideoUrl = fmtUrl;
                         }
                     }
                 }
@@ -457,12 +460,25 @@ public static class YtDlpHelper
                     info.VideoSize = rootSize;
                     info.VideoSizeIsEstimated = !root.TryGetProperty("filesize", out var exactRoot) || exactRoot.ValueKind != JsonValueKind.Number || !exactRoot.TryGetInt64(out long rootBytes) || rootBytes <= 0;
                 }
+                else if (requestedSum > 0)
+                {
+                    info.VideoSize = requestedSum;
+                    info.VideoSizeIsEstimated = true;
+                }
                 else if (mathEstimatedSize > 0)
+                {
                     info.VideoSize = mathEstimatedSize;
+                    info.VideoSizeIsEstimated = true;
+                }
+                else if (bestVideoSize > 0)
+                {
+                    info.VideoSize = bestVideoSize;
+                    info.VideoSizeIsEstimated = true;
+                }
 
                 if (string.IsNullOrEmpty(info.DirectVideoUrl))
                 {
-                    info.DirectVideoUrl = bestCombinedMuxedUrl ?? bestVideoUrl;
+                    info.DirectVideoUrl = bestVideoUrl;
                 }
                 if (string.IsNullOrEmpty(info.VideoQuality)) info.VideoQuality = bestQuality;
             }

@@ -23,7 +23,9 @@ public partial class AddDownloadDialog : Window
     private string? _lastSuggestedFileName;
     private bool _directoryWasEdited;
     private bool _probedSizeIsEstimated;
+    private bool _directProbeSucceededWithoutSize;
     private readonly Func<string, CancellationToken, Task<ResolvedLinkResult>> _mediaPreviewResolver;
+    private readonly System.ComponentModel.DependencyPropertyDescriptor _sizeDescriptor;
 
     public DownloadTask? CreatedTask { get; private set; }
     public string? TorrentUrl { get; private set; }
@@ -33,18 +35,42 @@ public partial class AddDownloadDialog : Window
         Func<string, CancellationToken, Task<ResolvedLinkResult>>? mediaPreviewResolver = null)
     {
         InitializeComponent();
+        _sizeDescriptor = System.ComponentModel.DependencyPropertyDescriptor.FromProperty(
+            TextBlock.TextProperty, typeof(TextBlock));
+        _sizeDescriptor.AddValueChanged(LblFileSize, FileSizeTextChanged);
+        FileSizeTextChanged(this, EventArgs.Empty);
         Closed += (_, _) => { _closed = true; _probeCts?.Cancel(); _probeCts?.Dispose(); _probeCts = null; };
+        Closed += (_, _) => _sizeDescriptor.RemoveValueChanged(LblFileSize, FileSizeTextChanged);
         _settingsManager = settingsManager;
         _initialRequest = initialRequest;
         _mediaPreviewResolver = mediaPreviewResolver ?? ((url, ct) => Task.Run(() =>
             LinkResolverManager.Instance.ResolveMediaPreviewAsync(url, ct, url == _initialRequest?.Url ? _initialRequest.Cookies : null), ct));
 
-        TxtFileName.TextChanged += (_, _) => SelectDetectedCategory(TxtFileName.Text);
+        TxtFileName.TextChanged += (_, _) =>
+        {
+            SelectDetectedCategory(TxtFileName.Text);
+            UpdateDownloadButtonState();
+        };
         TxtDirectory.TextChanged += (_, _) => _directoryWasEdited = true;
         CmbCategory.SelectedIndex = 0;
 
         if (initialRequest != null)
         {
+            string effectiveInitialUrl = IDMLite.Core.Services.MediaUrl.RecoverSocialPageUrl(initialRequest.Url, initialRequest.Referer);
+            bool recoveredToSocialPage = !string.Equals(effectiveInitialUrl, initialRequest.Url, StringComparison.OrdinalIgnoreCase);
+            if (recoveredToSocialPage)
+            {
+                initialRequest.Url = effectiveInitialUrl;
+                initialRequest.ResolvedStreamUrl = null;
+                initialRequest.FileSize = null;
+                if (!string.IsNullOrWhiteSpace(initialRequest.FileName) &&
+                    initialRequest.FileName.StartsWith("Instagram_Video_", StringComparison.OrdinalIgnoreCase) &&
+                    IDMLite.Core.Services.MediaUrl.HasHost(effectiveInitialUrl, "facebook.com", "fb.watch"))
+                {
+                    initialRequest.FileName = null;
+                }
+            }
+
             if (!string.IsNullOrEmpty(initialRequest.ResolvedStreamUrl))
             {
                 _resolvedUrl = initialRequest.ResolvedStreamUrl;
@@ -85,6 +111,31 @@ public partial class AddDownloadDialog : Window
         }
 
         UpdateDirectoryForSelectedCategory();
+    }
+
+    private void FileSizeTextChanged(object? sender, EventArgs e)
+    {
+        UpdateDownloadButtonState();
+    }
+
+    private void UpdateDownloadButtonState()
+    {
+        if (LblFileSize == null || BtnDownloadNow == null) return;
+        string text = LblFileSize.Text.Trim();
+        bool isTorrent = text == "BitTorrent";
+        bool hasSize = System.Text.RegularExpressions.Regex.IsMatch(text,
+            @"^≈?\s*\d+(?:[.,]\d+)?\s*(?:B|KB|MB|GB|TB)$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase) &&
+            !System.Text.RegularExpressions.Regex.IsMatch(text, @"^≈?\s*0(?:[.,]0+)?\s*(?:B|KB|MB|GB|TB)$",
+            System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        bool hasFileName = !string.IsNullOrWhiteSpace(TxtFileName?.Text);
+        bool canDownload = AppLogic.can_submit(isTorrent ? 1 : 0, hasFileName ? 1 : 0,
+            hasSize ? 1 : 0, _directProbeSucceededWithoutSize ? 1 : 0) != 0;
+        BtnDownloadNow.IsEnabled = canDownload;
+        if (BtnDownloadLater != null)
+        {
+            BtnDownloadLater.IsEnabled = canDownload;
+        }
     }
 
     private void SelectCategory(DownloadCategory cat)
@@ -142,7 +193,9 @@ public partial class AddDownloadDialog : Window
         _resolvedCookies = null;
         _probeStreams = null;
         _probedTotalBytes = 0;
+        LblFileSize.Text = "-";
         _probedSizeIsEstimated = false;
+        _directProbeSucceededWithoutSize = false;
         _mediaPreviewPending = false;
         _lastSuggestedFileName = null;
         PreviewNotice.Visibility = Visibility.Collapsed;
@@ -604,11 +657,14 @@ public partial class AddDownloadDialog : Window
 
                     if (finalSize > 0)
                     {
+                        _directProbeSucceededWithoutSize = false;
                         LblFileSize.Text = FormatPreviewSize(finalSize, _probeStreams?.FirstOrDefault()?.FileSizeIsEstimated == true);
                     }
                     else
                     {
+                        _directProbeSucceededWithoutSize = downloader.ProbeSucceeded;
                         LblFileSize.Text = loc.Get("Str_Unknown", "Bilinmiyor");
+                        UpdateDownloadButtonState();
                     }
 
                     if (!string.IsNullOrWhiteSpace(downloader.SuggestedFileName))
@@ -624,12 +680,15 @@ public partial class AddDownloadDialog : Window
                                              TxtFileName.Text.Equals("Media.mp4", StringComparison.OrdinalIgnoreCase) ||
                                              TxtFileName.Text.Equals("view", StringComparison.OrdinalIgnoreCase) ||
                                              TxtFileName.Text.EndsWith(".bin", StringComparison.OrdinalIgnoreCase) ||
+                                             SegmentedDownloader.IsGenericEndpointFileName(TxtFileName.Text) ||
                                              string.IsNullOrEmpty(Path.GetExtension(TxtFileName.Text));
 
+                        bool isAuthoritativeServerName = TxtFileName.Text == initialProbeFileName &&
+                                                         downloader.HasAuthoritativeFileName;
                         bool isServerDocumentOrProgramOrArchive = TxtFileName.Text == initialProbeFileName &&
                             CategoryDetector.FromExtension(Path.GetExtension(downloader.SuggestedFileName)) is
                                 DownloadCategory.Compressed or DownloadCategory.Programs or DownloadCategory.Documents;
-                        if (isGenericName || isAuthoritativeInstagramTitle || isServerDocumentOrProgramOrArchive)
+                        if (isGenericName || isAuthoritativeInstagramTitle || isAuthoritativeServerName || isServerDocumentOrProgramOrArchive)
                         {
                             string safeName = downloader.SuggestedFileName;
                             if (safeName.EndsWith(".ts", StringComparison.OrdinalIgnoreCase))
@@ -644,10 +703,11 @@ public partial class AddDownloadDialog : Window
                 }
             }
         }
-        catch
+        catch (Exception probeEx)
         {
             if (!ct.IsCancellationRequested)
             {
+                IDMLite.Core.Services.AppLogger.Warn("UI", $"AddDownloadDialog probe error | Url='{IDMLite.Core.Services.AppLogger.SanitizeUrl(url)}' | {probeEx.Message}");
                 if (browserRequest?.FileSize.HasValue == true && browserRequest.FileSize.Value > 0)
                 {
                     LblFileSize.Text = DownloadItemViewModel.FormatBytes(browserRequest.FileSize.Value);
@@ -881,13 +941,9 @@ public partial class AddDownloadDialog : Window
         {
             finalUrl = url;
         }
-        else if (finalUrl.Contains("googlevideo.com", StringComparison.OrdinalIgnoreCase) &&
-                 !string.IsNullOrEmpty(browserRequest?.Referer) &&
-                 (browserRequest.Referer.Contains("youtube.com/watch", StringComparison.OrdinalIgnoreCase) ||
-                  browserRequest.Referer.Contains("youtube.com/shorts/", StringComparison.OrdinalIgnoreCase) ||
-                  browserRequest.Referer.Contains("youtu.be/", StringComparison.OrdinalIgnoreCase)))
+        else
         {
-            finalUrl = browserRequest.Referer;
+            finalUrl = IDMLite.Core.Services.MediaUrl.RecoverSocialPageUrl(finalUrl, browserRequest?.Referer);
         }
 
         CreatedTask = new DownloadTask
@@ -909,6 +965,7 @@ public partial class AddDownloadDialog : Window
             DateAdded = DateTime.Now
         };
 
+        IDMLite.Core.Services.AppLogger.Info("UI", $"User confirmed download | File='{fileName}' | Dir='{dir}' | Size={finalTaskSize} | Category={selectedCat} | Url='{IDMLite.Core.Services.AppLogger.SanitizeUrl(finalUrl)}'");
         return true;
     }
 

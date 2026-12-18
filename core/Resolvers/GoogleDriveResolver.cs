@@ -102,12 +102,7 @@ public class GoogleDriveResolver : ILinkResolver
             catch { }
         }
 
-        using var handler = new SocketsHttpHandler
-        {
-            AllowAutoRedirect = false,
-            CookieContainer = cookieContainer,
-            AutomaticDecompression = DecompressionMethods.All
-        };
+        using var handler = new RustResolverHandler(false, cookieContainer);
         using var client = new HttpClient(handler)
         {
             Timeout = TimeSpan.FromSeconds(25)

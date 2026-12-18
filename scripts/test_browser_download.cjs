@@ -85,7 +85,18 @@ if (require.main === module) (async () => {
   fs.cpSync(path.join(root, 'extension'), extensionCopy, { recursive: true });
   const background = path.join(extensionCopy, 'background.js');
   // Never contact the user's installed native host or their running downloader.
-  fs.writeFileSync(background, `chrome.runtime.sendNativeMessage = (name, message, callback) => {
+  fs.writeFileSync(background, `globalThis.fixturePorts = 0;
+chrome.runtime.connectNative = name => {
+    globalThis.fixturePorts++;
+    let reply, lost;
+    return {
+      onMessage: { addListener(cb) { reply = cb; } },
+      onDisconnect: { addListener(cb) { lost = cb; } },
+      postMessage(message) { chrome.runtime.sendNativeMessage(name, message, reply); },
+      disconnect() { lost(); }
+    };
+  };
+chrome.runtime.sendNativeMessage = (name, message, callback) => {
     const endpoint = { checkStatus: 'status', preview: 'preview', download: 'download' }[message.action];
     if (!endpoint) { callback({ success: false }); return; }
     fetch('http://127.0.0.1:${port}/api/' + endpoint, endpoint === 'status' ? {} : {
@@ -107,6 +118,14 @@ if (require.main === module) (async () => {
     let worker;
     await until(async () => { worker = (await cdp.send('Target.getTargets')).targetInfos.find(t => t.type === 'service_worker' && t.url.startsWith('chrome-extension://' + id + '/')); return !!worker; }, 'extension worker');
     const workerSession = (await cdp.send('Target.attachToTarget', { targetId: worker.targetId, flatten: true })).sessionId;
+    assert.equal(await cdp.evaluate(workerSession, `typeof globalThis.idmCapture?.capture`), 'function');
+    assert.equal(await cdp.evaluate(workerSession, `(async () => {
+      await checkIDMLiteStatus();
+      const count = fixturePorts;
+      await checkIDMLiteStatus();
+      return count > 0 && count === fixturePorts;
+    })()`), true);
+    console.log('PASS: Chromium service worker loaded the Rust WebAssembly capture module');
     await pause(500);
     await cdp.evaluate(workerSession, `(async () => {
       await chrome.storage.local.set({ autoIntercept: true });

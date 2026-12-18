@@ -132,10 +132,13 @@ button.idmlite-stream-item {
   font-family: inherit !important;
 }
 
-.idmlite-tiktok-badge .idmlite-badge-btn { max-width: 100% !important; min-width: 0 !important; }
+.idmlite-tiktok-badge .idmlite-badge-btn,
+.idmlite-facebook-badge .idmlite-badge-btn { max-width: 100% !important; min-width: 0 !important; }
 .idmlite-tiktok-badge .idmlite-badge-sub { display: none !important; }
-.idmlite-tiktok-badge .idmlite-badge-icon { flex-shrink: 0; }
-.idmlite-tiktok-badge .idmlite-badge-btn > span:nth-child(2) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.idmlite-tiktok-badge .idmlite-badge-icon,
+.idmlite-facebook-badge .idmlite-badge-icon { flex-shrink: 0; }
+.idmlite-tiktok-badge .idmlite-badge-btn > span:nth-child(2),
+.idmlite-facebook-badge .idmlite-badge-btn > span:nth-child(2) { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 
 .idmlite-stream-title {
   font-weight: 500 !important;

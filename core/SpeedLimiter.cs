@@ -56,7 +56,7 @@ public class SpeedLimiter
                 long now = Stopwatch.GetTimestamp();
                 double seconds = Stopwatch.GetElapsedTime(_lastTicks, now).TotalSeconds;
                 _lastTicks = now;
-                _availableTokens = Math.Min(limit / 4.0, _availableTokens + seconds * limit) - byteCount;
+                _availableTokens = RustEngine.reserve_tokens(_availableTokens, seconds, limit, byteCount);
                 if (_availableTokens < 0) delay = TimeSpan.FromSeconds(-_availableTokens / limit);
             }
             limitChanged = _limitChanged.Task;

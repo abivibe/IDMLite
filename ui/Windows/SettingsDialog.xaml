@@ -411,7 +411,7 @@
                                 <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="16">
                                     <StackPanel>
                                         <TextBlock Text="IDMLite Download Manager" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource TextBrush}"/>
-                                        <TextBlock Text="Sürüm 1.0.3 • Çok Kanallı İndirme &amp; BitTorrent Motoru" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
+                                        <TextBlock Text="Sürüm 1.0.4 • Çok Kanallı İndirme &amp; BitTorrent Motoru" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>

@@ -149,8 +149,8 @@ try {
         var item = new DownloadTask { Url = server.Url + "slow", SaveDirectory = root, FileName = "move.bin", IsDirect = true, ConnectionCount = 4, Cookies = "test-secret=do-not-store-as-plain-text" };
         queue.Add(item, true);
         await Until(() => item.RecoveryFilePath != null && RecoveryStore.Load(item.RecoveryFilePath)?.Http?.Segments.Sum(s => s.DownloadedBytes) > 0);
-        Check(File.Exists(item.WorkingPath) && item.DisplayName.StartsWith("IDMLDownload-") && !File.Exists(item.FullPath),
-            "an unfinished HTTP download uses an isolated numbered file");
+        Check(File.Exists(item.WorkingPath) && item.WorkingPath.EndsWith(".IDMLDownload", StringComparison.OrdinalIgnoreCase) && item.DisplayName == "move.bin" && !File.Exists(item.FullPath),
+            "an unfinished HTTP download uses .IDMLDownload staging while showing its real filename");
         queue.SetTaskSpeedLimit(item, 3 * 1024 * 1024);
         Check(item.TransferLimiter?.MaxBytesPerSecond == 3 * 1024 * 1024, "per-task HTTP cap updates a live limiter");
         queue.SetTaskSpeedLimit(item, 0);

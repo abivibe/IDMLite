@@ -11,7 +11,7 @@ if (-not (Test-Path $distDir)) {
     New-Item -ItemType Directory -Force -Path $distDir | Out-Null
 }
 
-$zipPath = Join-Path $distDir "IDMLite_Extension_v1.0.3.zip"
+$zipPath = Join-Path $distDir "IDMLite_Extension_v1.0.4.zip"
 if (Test-Path $zipPath) {
     Remove-Item $zipPath -Force
 }
@@ -23,7 +23,7 @@ $files = Get-ChildItem -Path $extensionDir -Recurse | Where-Object {
     $_.FullName -notmatch "native_host"
 }
 
-Compress-Archive -Path "$extensionDir\manifest.json", "$extensionDir\background.js", "$extensionDir\content.js", "$extensionDir\content.css", "$extensionDir\popup.html", "$extensionDir\popup.js", "$extensionDir\popup.css", "$extensionDir\icons" -DestinationPath $zipPath -Force
+Compress-Archive -Path "$extensionDir\manifest.json", "$extensionDir\capture.js", "$extensionDir\background.js", "$extensionDir\content.js", "$extensionDir\content.css", "$extensionDir\popup.html", "$extensionDir\popup.js", "$extensionDir\popup.css", "$extensionDir\icons" -DestinationPath $zipPath -Force
 
 Write-Host "Extension successfully packaged to: $zipPath" -ForegroundColor Green
 
