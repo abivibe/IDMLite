@@ -30,6 +30,15 @@ ARM64/
 *.crx
 *.pem
 *.sha256
+*.exe.previous
+IDMLite_Setup_*.rar
+IDMLite_Setup_*.zip
+*.pfx
+*.p12
+*.key
+.env
+.env.*
+!.env.example
 
 # Dart engine build artifacts
 dart_engine/.dart_tool/

@@ -1806,8 +1806,9 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       const vidBadge = igData.directStreamSize > 0 ? formatBytes(igData.directStreamSize) : "Reels MP4";
       itemVideo.innerHTML = `
         <span class="idmlite-stream-title">🎬 Instagram Video İndir (MP4)</span>
-        <span class="idmlite-stream-badge">${vidBadge}</span>
+        <span class="idmlite-stream-badge"></span>
       `;
+      itemVideo.querySelector(".idmlite-stream-badge").textContent = vidBadge;
       itemVideo._downloadHandler = () => {
         dropdown.classList.remove("idmlite-show");
         let freshIg = null;
@@ -1867,8 +1868,9 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       const vidBadge = directStreamSize > 0 ? formatBytes(directStreamSize) : "X Video MP4";
       itemVideo.innerHTML = `
         <span class="idmlite-stream-title">🎬 X (Twitter) Video İndir (MP4)</span>
-        <span class="idmlite-stream-badge">${vidBadge}</span>
+        <span class="idmlite-stream-badge"></span>
       `;
+      itemVideo.querySelector(".idmlite-stream-badge").textContent = vidBadge;
       itemVideo._downloadHandler = () => {
         dropdown.classList.remove("idmlite-show");
         triggerDownload(tweetUrl, "video", realTitle, directStreamSize, directStreamUrl);
@@ -1895,8 +1897,9 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
       const vidBadge = ttData.directStreamSize > 0 ? formatBytes(ttData.directStreamSize) : "TikTok MP4";
       itemVideo.innerHTML = `
         <span class="idmlite-stream-title">🎬 En Yüksek Kalitede İndir (TikTok MP4 HD)</span>
-        <span class="idmlite-stream-badge">${vidBadge}</span>
+        <span class="idmlite-stream-badge"></span>
       `;
+      itemVideo.querySelector(".idmlite-stream-badge").textContent = vidBadge;
       itemVideo._downloadHandler = () => {
         dropdown.classList.remove("idmlite-show");
         const freshData = extractTikTokVideoTarget(liveVid);
@@ -2029,8 +2032,9 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
     const videoBadgeText = targetVideoSize > 0 ? formatBytes(targetVideoSize) : "MP4 HD";
     rowVideo.innerHTML = `
       <span class="idmlite-stream-title">🎬 Video Download (MP4)</span>
-      <span class="idmlite-stream-badge">${videoBadgeText}</span>
+      <span class="idmlite-stream-badge"></span>
     `;
+    rowVideo.querySelector(".idmlite-stream-badge").textContent = videoBadgeText;
     rowVideo._downloadHandler = () => {
       dropdown.classList.remove("idmlite-show");
       triggerDownload(targetVideoUrl, "video", pageTitle, targetVideoSize);
@@ -2085,7 +2089,9 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
 
     const toast = document.createElement("div");
     toast.className = "idmlite-toast";
-    toast.innerHTML = `<span>${text}</span>`;
+    const label = document.createElement("span");
+    label.textContent = text;
+    toast.appendChild(label);
     document.body.appendChild(toast);
 
     setTimeout(() => {
