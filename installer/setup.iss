@@ -3,7 +3,7 @@
 ; =====================================================================
 
 #define MyAppName "IDMLite"
-#define MyAppVersion "1.0.4"
+#define MyAppVersion "1.0.4.1"
 #define MyAppPublisher "IDMLite Project"
 #define MyAppURL "https://github.com/idmlite/idmlite"
 #define MyAppExeName "IDMLite.exe"
@@ -55,53 +55,33 @@ english.CopyingFiles=Installing files…
 turkish.CopyingFiles=Dosyalar yükleniyor…
 english.StartupIconDesc=Start IDMLite automatically in background on Windows startup
 english.StartupGroupDesc=Startup Settings:
-english.ExtensionGroup=Browser Extension (IDMLite.crx)
-english.ExtensionFolder=Browser Extension Folder (Unpacked)
 
 turkish.StartupIconDesc=Windows açıldığında IDMLite'ı arka planda otomatik başlat
 turkish.StartupGroupDesc=Başlangıç Ayarları:
-turkish.ExtensionGroup=Tarayıcı Eklentisi (IDMLite.crx)
-turkish.ExtensionFolder=Tarayıcı Eklenti Klasörü (Unpacked)
 
 german.StartupIconDesc=IDMLite beim Windows-Start automatisch im Hintergrund ausführen
 german.StartupGroupDesc=Autostart-Einstellungen:
-german.ExtensionGroup=Browser-Erweiterung (IDMLite.crx)
-german.ExtensionFolder=Browser-Erweiterungsordner (Entpackt)
 
 french.StartupIconDesc=Lancer IDMLite automatiquement en arrière-plan au démarrage de Windows
 french.StartupGroupDesc=Paramètres de démarrage:
-french.ExtensionGroup=Extension de navigateur (IDMLite.crx)
-french.ExtensionFolder=Dossier de l'extension de navigateur (Décompressé)
 
 spanish.StartupIconDesc=Iniciar IDMLite automáticamente en segundo plano al iniciar Windows
 spanish.StartupGroupDesc=Configuración de inicio:
-spanish.ExtensionGroup=Extensión de navegador (IDMLite.crx)
-spanish.ExtensionFolder=Carpeta de extensión de navegador (Descomprimida)
 
 italian.StartupIconDesc=Avvia IDMLite automaticamente in background all'avvio di Windows
 italian.StartupGroupDesc=Impostazioni di avvio:
-italian.ExtensionGroup=Estensione del browser (IDMLite.crx)
-italian.ExtensionFolder=Cartella dell'estensione del browser (Decompressa)
 
 portuguese.StartupIconDesc=Iniciar o IDMLite automaticamente em segundo plano ao iniciar o Windows
 portuguese.StartupGroupDesc=Configurações de inicialização:
-portuguese.ExtensionGroup=Extensão do navegador (IDMLite.crx)
-portuguese.ExtensionFolder=Pasta da extensão do navegador (Descompactada)
 
 russian.StartupIconDesc=Автоматически запускать IDMLite в фоновом режиме при запуске Windows
 russian.StartupGroupDesc=Параметры автозагрузки:
-russian.ExtensionGroup=Расширение для браузера (IDMLite.crx)
-russian.ExtensionFolder=Папка расширения для браузера (Распакованная)
 
 japanese.StartupIconDesc=Windows起動時にIDMLiteをバックグラウンドで自動起動する
 japanese.StartupGroupDesc=スタートアップ設定:
-japanese.ExtensionGroup=ブラウザ拡張機能 (IDMLite.crx)
-japanese.ExtensionFolder=ブラウザ拡張機能フォルダー (展開済み)
 
 arabic.StartupIconDesc=بدء تشغيل IDMLite تلقائياً في الخلفية عند بدء تشغيل Windows
 arabic.StartupGroupDesc=إعدادات بدء التشغيل:
-arabic.ExtensionGroup=ملحق المتصفح (IDMLite.crx)
-arabic.ExtensionFolder=مجلد ملحق المتصفح (غير مضغوط)
 
 [Tasks]
 Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"; Flags: unchecked
@@ -112,22 +92,18 @@ Name: "{sd}\Temp\IDMLite"; Flags: uninsneveruninstall
 
 [Files]
 ; Desktop application binaries, dependencies, and extension
-Source: "dist_app\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "dist_app\*"; Excludes: "IDMLite.crx"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
-; Extension distribution packages (.crx and .zip)
-Source: "dist_extension\IDMLite_Extension_v1.0.4.zip"; DestDir: "{app}\extension_dist"; Flags: ignoreversion
-Source: "dist_extension\IDMLite.crx"; DestDir: "{app}\extension_dist"; Flags: ignoreversion
+; Manual extension package
+Source: "dist_extension\IDMLite_Extension_v1.0.4.1.zip"; DestDir: "{app}\extension_dist"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
-Name: "{group}\{cm:ExtensionGroup}"; Filename: "{app}\IDMLite.crx"
-Name: "{group}\{cm:ExtensionFolder}"; Filename: "{app}\extension"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 Name: "{autodesktop}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Tasks: desktopicon
 Name: "{userstartup}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Parameters: "--minimized"; Tasks: startupicon
 
 [Registry]
-; Chromium Policy Whitelist in HKLM (Allows off-store extension in Google Chrome, Edge, Brave)
 
 ; Chromium Native Messaging Host (Google Chrome - HKLM & HKCU)
 Root: HKLM; Subkey: "Software\Google\Chrome\NativeMessagingHosts\com.idmlite.nativehost"; ValueType: string; ValueData: "{app}\extension\native_host\com.idmlite.nativehost.json"; Flags: uninsdeletekey noerror

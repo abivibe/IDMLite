@@ -6,7 +6,7 @@
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
     <Nullable>enable</Nullable>
     <RootNamespace>IDMLite.Core</RootNamespace>
-    <Version>1.0.4</Version>
+    <Version>1.0.4.1</Version>
   </PropertyGroup>
 
   <Target Name="BuildRust" BeforeTargets="PrepareForBuild" Condition="'$(DesignTimeBuild)' != 'true'">

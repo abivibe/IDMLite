@@ -8,8 +8,8 @@ namespace IDMLite.Core.Services;
 
 public sealed class GitHubReleaseUpdateInfo
 {
-    public Version CurrentVersion { get; init; } = new(1, 0, 3);
-    public Version LatestVersion { get; init; } = new(1, 0, 3);
+    public Version CurrentVersion { get; init; } = new(1, 0, 4, 1);
+    public Version LatestVersion { get; init; } = new(1, 0, 4, 1);
     public string TagName { get; init; } = string.Empty;
     public string ReleaseName { get; init; } = string.Empty;
     public string ReleaseNotes { get; init; } = string.Empty;
@@ -32,7 +32,7 @@ public static class GitHubUpdateService
         {
             Timeout = TimeSpan.FromSeconds(15)
         };
-        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("IDMLite", "1.0.4"));
+        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("IDMLite", "1.0.4.1"));
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         return client;
     }
@@ -48,11 +48,11 @@ public static class GitHubUpdateService
             var asmVer = asm.GetName().Version;
             if (asmVer != null)
             {
-                return new Version(asmVer.Major, asmVer.Minor, Math.Max(0, asmVer.Build));
+                return asmVer;
             }
         }
         catch { }
-        return new Version(1, 0, 3);
+        return new Version(1, 0, 4, 1);
     }
 
     public static bool TryParseVersion(string? raw, out Version version)
@@ -259,9 +259,9 @@ public static class GitHubUpdateService
         psi.ArgumentList.Add("--download-url");
         psi.ArgumentList.Add(update.InstallerUrl);
         psi.ArgumentList.Add("--version");
-        psi.ArgumentList.Add(update.LatestVersion.ToString(3));
+        psi.ArgumentList.Add(update.LatestVersion.ToString());
         psi.ArgumentList.Add("--current-version");
-        psi.ArgumentList.Add(update.CurrentVersion.ToString(3));
+        psi.ArgumentList.Add(update.CurrentVersion.ToString());
         psi.ArgumentList.Add("--parent-pid");
         psi.ArgumentList.Add(parentPid.ToString());
         if (!string.IsNullOrWhiteSpace(update.Sha256AssetUrl))

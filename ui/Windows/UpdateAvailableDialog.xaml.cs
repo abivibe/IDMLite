@@ -13,8 +13,8 @@ public partial class UpdateAvailableDialog : Window
         InitializeComponent();
         UpdateInfo = updateInfo;
 
-        string currentStr = updateInfo.CurrentVersion.ToString(3);
-        string latestStr = updateInfo.LatestVersion.ToString(3);
+        string currentStr = updateInfo.CurrentVersion.ToString();
+        string latestStr = updateInfo.LatestVersion.ToString();
 
         TxtCurrentVer.Text = $"v{currentStr}";
         TxtLatestVer.Text = $"v{latestStr}";

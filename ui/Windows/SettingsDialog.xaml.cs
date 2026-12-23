@@ -274,25 +274,20 @@ public partial class SettingsDialog : Window
         }
     }
 
-    private void BtnRegisterNativeHost_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            RegisterNativeMessagingHost();
-            MessageBox.Show("Chrome, Edge, Brave ve Firefox için Native Messaging Host kayıtları başarıyla eklendi!", "Başarılı", MessageBoxButton.OK, MessageBoxImage.Information);
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show($"Kayıt Defteri yazılırken hata: {ex.Message}", "Hata", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
-    }
-
     public static void RegisterNativeMessagingHost()
     {
         string baseDir = AppDomain.CurrentDomain.BaseDirectory;
         string exePath = Path.Combine(baseDir, "IDMLite.exe");
         string manifestDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IDMLite", "NativeMessagingHost");
         Directory.CreateDirectory(manifestDir);
+
+        static void WriteManifest(string path, string contents)
+        {
+            if (File.Exists(path) && File.ReadAllText(path) == contents) return;
+            var temp = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try { File.WriteAllText(temp, contents); File.Move(temp, path, true); }
+            finally { File.Delete(temp); }
+        }
 
         string chromeManifest = Path.Combine(manifestDir, "com.idmlite.nativehost.json");
         string chromeJson = $$"""
@@ -306,7 +301,7 @@ public partial class SettingsDialog : Window
   ]
 }
 """;
-        File.WriteAllText(chromeManifest, chromeJson);
+        WriteManifest(chromeManifest, chromeJson);
 
         string[] chromeRegRoots = {
             @"Software\Google\Chrome\NativeMessagingHosts\com.idmlite.nativehost",
@@ -326,12 +321,6 @@ public partial class SettingsDialog : Window
             catch { }
         }
 
-        string extId = "gdcnkipjepgidojhonbcfpgagchjcdci";
-
-        try { Registry.CurrentUser.DeleteSubKeyTree($@"Software\Google\Chrome\Extensions\{extId}", false); } catch { }
-        try { Registry.CurrentUser.DeleteSubKeyTree($@"Software\Microsoft\Edge\Extensions\{extId}", false); } catch { }
-        try { Registry.CurrentUser.DeleteSubKeyTree($@"Software\BraveSoftware\Brave\Extensions\{extId}", false); } catch { }
-
         string firefoxManifest = Path.Combine(manifestDir, "com.idmlite.nativehost.firefox.json");
         string firefoxJson = $$"""
 {
@@ -344,7 +333,7 @@ public partial class SettingsDialog : Window
   ]
 }
 """;
-        File.WriteAllText(firefoxManifest, firefoxJson);
+        WriteManifest(firefoxManifest, firefoxJson);
 
         try
         {
@@ -352,39 +341,6 @@ public partial class SettingsDialog : Window
             ffKey.SetValue("", firefoxManifest);
         }
         catch { }
-    }
-
-    private void BtnQuickExtension_Click(object sender, RoutedEventArgs e)
-    {
-        OpenBrowserExtensionHelper(this);
-    }
-
-    public static void OpenBrowserExtensionHelper(Window? owner = null)
-        => BrowserExtensionSetup.Show(owner);
-
-    private void BtnOpenExtensionFolder_Click(object sender, RoutedEventArgs e)
-    {
-        try
-        {
-            string extDir = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "extension");
-            if (!Directory.Exists(extDir))
-            {
-                extDir = Path.GetFullPath(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, @"..\..\..\..\extension"));
-            }
-
-            if (Directory.Exists(extDir))
-            {
-                Process.Start("explorer.exe", extDir);
-            }
-            else
-            {
-                MessageBox.Show("Eklenti dizini bulunamadı.", "Bilgi", MessageBoxButton.OK, MessageBoxImage.Information);
-            }
-        }
-        catch (Exception ex)
-        {
-            MessageBox.Show($"Klasör açılamadı: {ex.Message}", "Hata", MessageBoxButton.OK, MessageBoxImage.Error);
-        }
     }
 
     private void BtnSave_Click(object sender, RoutedEventArgs e)

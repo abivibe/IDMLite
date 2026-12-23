@@ -61,5 +61,5 @@ var results = await Task.WhenAll(samples.Select(async pair => {
         return new { platform = pair.Key, success = false, bytes = 0L, engine = "", error = (string?)detail };
     }
 }));
-await File.WriteAllTextAsync(Path.Combine(output, youtubeRegression ? "youtube-regression-1.1.1.json" : args.Contains("--public-youtube") ? "stabilization-live-youtube-1.0.1.json" : "stabilization-live-platforms-1.0.1.json"), JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
+await File.WriteAllTextAsync(Path.Combine(output, youtubeRegression ? "youtube-regression.json" : args.Contains("--public-youtube") ? "stabilization-live-youtube.json" : "stabilization-live-platforms.json"), JsonSerializer.Serialize(results, new JsonSerializerOptions { WriteIndented = true }));
 if (results.Any(r => !r.success)) Environment.ExitCode = 1;

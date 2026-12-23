@@ -71,6 +71,11 @@ function fixture({ holdCancellation = false, saved = null, alreadyComplete = fal
   assert.equal(await lost,null);
   assert.equal(ports.flatMap(p=>p.sent).filter(m=>m.requestId==='two').length,1);
   console.log('PASS: port reuse, status deduplication, parallel preview and no replay after disconnect');
+  bridge.setTimeout = (fn, ms) => { if (ms === 250) queueMicrotask(fn); return 1; };
+  const offline = bridge.callNative({action:'checkStatus'});
+  ports[1].respond({online:false});
+  assert.equal((await offline).online, true);
+  console.log('PASS: offline status rechecks through a fresh native host');
   const item = { id: 1, state: 'in_progress', url: 'https://download123.mediafire.com/token/file.zip', filename: 'file.zip' };
   f.context.crushAndIntercept(item); await tick();
   assert.deepEqual(f.calls.pause, [1]); assert.equal(f.calls.cancel.length, 0);

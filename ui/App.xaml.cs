@@ -70,7 +70,7 @@ public partial class App : System.Windows.Application
 
         _settingsManager = new SettingsManager();
         IDMLite.Core.Services.AppLogger.Info("APP",
-            $"IDMLite starting | Version=1.0.4 | BaseDir='{AppContext.BaseDirectory}' | LogFile='{IDMLite.Core.Services.AppLogger.LogFilePath}' | Args='{string.Join(" ", e.Args)}'");
+            $"IDMLite starting | Version=1.0.4.1 | BaseDir='{AppContext.BaseDirectory}' | LogFile='{IDMLite.Core.Services.AppLogger.LogFilePath}' | Args='{string.Join(" ", e.Args)}'");
         string instanceKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(_settingsManager.StorageDirectory).ToUpperInvariant())))[..20];
         _instanceMutex = new System.Threading.Mutex(true, @"Local\IDMLite-" + instanceKey, out bool firstInstance);
@@ -95,13 +95,28 @@ public partial class App : System.Windows.Application
 
         // Auto-register native messaging host in Windows Registry (zero configuration)
         if (string.IsNullOrEmpty(Environment.GetEnvironmentVariable("IDMLITE_DATA_DIR")))
-            Task.Run(() => SettingsDialog.RegisterNativeMessagingHost());
+        {
+            try { SettingsDialog.RegisterNativeMessagingHost(); }
+            catch (Exception ex) { IDMLite.Core.Services.AppLogger.Warn("IPC", $"Native registration: {ex.GetType().Name}"); }
+        }
 
         _queueManager = new DownloadQueueManager(_settingsManager);
 
         _ipcServer = new IpcServer(_queueManager, _settingsManager);
         _mainWindow = new MainWindow(_settingsManager, _queueManager, _ipcServer);
         _ipcServer.Start();
+        // Never block the native host or a hidden background launch. Show once when
+        // the main window first reaches the foreground, including a tray restore.
+        _mainWindow.Activated += FirstActivation;
+        void FirstActivation(object? sender, EventArgs args)
+        {
+            if (_mainWindow.WindowState == WindowState.Minimized) return;
+            _mainWindow.Activated -= FirstActivation;
+            _mainWindow.Dispatcher.InvokeAsync(() =>
+            {
+                if (_mainWindow.IsVisible) new ExtensionGuideDialog { Owner = _mainWindow }.ShowDialog();
+            });
+        }
         if (e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase)))
         {
             _mainWindow.ShowActivated = false;

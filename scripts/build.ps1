@@ -51,14 +51,13 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Publish failed' }
     & $dotnet publish updater/Updater.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=false -o $dist
     if ($LASTEXITCODE -ne 0) { throw 'Updater publish failed' }
-    if ((& (Join-Path $dist 'idm_social_engine.exe') --version) -ne 'IDMLite Rust 1.0.4') { throw 'Rust social engine missing' }
+    if ((& (Join-Path $dist 'idm_social_engine.exe') --version) -ne 'IDMLite Rust 1.0.4.1') { throw 'Rust social engine missing' }
     foreach ($file in @('yt-dlp.exe','ffmpeg.exe','ffprobe.exe','node.exe','NODE-LICENSE.txt','FFMPEG-LICENSE.txt','YTDLP-LICENSE.txt','YTDLP-THIRD-PARTY-LICENSES.txt')) {
         Copy-Item -LiteralPath (Join-Path $root "ui\$file") -Destination $dist -Force
     }
     Copy-Item -LiteralPath (Join-Path $root 'installer/toolchain/dotnet/LICENSE.txt') -Destination (Join-Path $dist 'DOTNET-LICENSE.txt') -Force
     Copy-Item -LiteralPath (Join-Path $root 'installer/toolchain/dotnet/ThirdPartyNotices.txt') -Destination (Join-Path $dist 'DOTNET-THIRD-PARTY-NOTICES.txt') -Force
     & (Join-Path $PSScriptRoot 'rust_notices.ps1') -Destination $dist
-    & (Join-Path $PSScriptRoot 'pack_crx.ps1')
     & (Join-Path $PSScriptRoot 'package_extension.ps1')
     $extension = Join-Path $dist 'extension'
     New-Item -ItemType Directory -Path $extension -Force | Out-Null
@@ -75,8 +74,7 @@ try {
     $gecko.permissions = @($gecko.permissions | Where-Object { $_ -ne 'downloads.ui' })
     $gecko.background = [pscustomobject]@{ scripts = @('capture.js','background.js'); persistent = $false }
     [IO.File]::WriteAllText((Join-Path $firefox 'manifest.json'), ($gecko | ConvertTo-Json -Depth 20))
-    Compress-Archive -Path (Join-Path $firefox '*') -DestinationPath (Join-Path $root 'installer/dist_extension/IDMLite_Firefox_Unsigned_v1.0.4.zip') -Force
-    Copy-Item -LiteralPath (Join-Path $root 'IDMLite.crx') -Destination $dist -Force
+    Compress-Archive -Path (Join-Path $firefox '*') -DestinationPath (Join-Path $root 'installer/dist_extension/IDMLite_Firefox_Unsigned_v1.0.4.1.zip') -Force
     Copy-Item -LiteralPath (Join-Path $root 'README.md') -Destination $dist -Force
     $manifest = Get-ChildItem -LiteralPath $dist -File -Recurse | ForEach-Object {
         [pscustomobject]@{ file = $_.FullName.Substring($dist.Length + 1); sha256 = (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash }

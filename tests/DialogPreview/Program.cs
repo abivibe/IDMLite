@@ -202,6 +202,8 @@ internal static class Program
                     {
                         Source = new Uri($"/IDMLite;component/Themes/{theme}Theme.xaml", UriKind.Relative)
                     });
+                    Capture(new ExtensionGuideDialog(), "guide-" + theme);
+                    if (args.Contains("--guide-only")) continue;
                     var main = new IDMLite.MainWindow(settings, queue, ipc);
                     Capture(main, "main-" + theme);
                     var progress = new DownloadProgressDialog(demoTask, queue);
@@ -239,6 +241,33 @@ internal static class Program
                 Check(Size(live).Text != LocalizationManager.Instance.Get("Str_SizeUnavailable") && Size(live).Text != LocalizationManager.Instance.Get("Str_Unknown"), "live public video resolves size in the open dialog without clicking Download");
                 Console.WriteLine("LIVE PREVIEW: " + Size(live).Text + "; " + ((RadioButton)live.FindName("RbStreamVideo")).Content);
                 live.Close(); return 0;
+            }
+            var guide = new ExtensionGuideDialog();
+            var browsers = (ComboBox)guide.FindName("Browser");
+            var location = (TextBox)guide.FindName("Folder");
+            Check(location.Text.EndsWith("extension"), "Guide defaults to the unpacked Chromium extension");
+            browsers.SelectedIndex = browsers.Items.Count - 1;
+            Check(location.Text.EndsWith(@"extension_firefox\manifest.json"), "Firefox guide selects its own manifest");
+            guide.Loaded += (_, _) => guide.Dispatcher.InvokeAsync(() =>
+                ((Button)guide.FindName("Accept")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent)));
+            guide.ShowInTaskbar = false;
+            guide.WindowStartupLocation = WindowStartupLocation.Manual;
+            guide.Left = -10000;
+            Check(guide.ShowDialog() == true, "Acknowledging the modal closes it without installing anything");
+            using (var statusQueue = new DownloadQueueManager(new SettingsManager(Path.Combine(directory, "status"))))
+            {
+                foreach (var state in new[] { DownloadStatus.Queued, DownloadStatus.Connecting })
+                {
+                    var task = new DownloadTask { Status = state, FileName = "known.bin", TotalSize = 76357158112 };
+                    var progressWindow = new DownloadProgressDialog(task, statusQueue);
+                    var loc = LocalizationManager.Instance;
+                    var expected = loc.Get(state == DownloadStatus.Queued ? "Str_Queued" : "Str_Connecting");
+                    Check(!string.IsNullOrEmpty(expected) && loc.Get("Str_Queued") != loc.Get("Str_Connecting") &&
+                        ((TextBlock)progressWindow.FindName("TxtStatus")).Text == expected &&
+                        ((TextBlock)progressWindow.FindName("TxtHeadlineStatus")).Text == expected,
+                        $"Known file size preserves the {state} state in both progress labels");
+                    progressWindow.Close();
+                }
             }
             var complete = new TaskCompletionSource<ResolvedLinkResult>();
             int calls = 0; CancellationToken previewToken = default;

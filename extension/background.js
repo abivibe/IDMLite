@@ -46,7 +46,7 @@ function nativeRequest(message) {
   clearTimeout(slot.timer);
   return new Promise(resolve => {
     slot.pending = resolve;
-    slot.timer = setTimeout(slot.close, message.action === "preview" ? 55000 : 14000);
+    slot.timer = setTimeout(slot.close, message.action === "checkStatus" ? 2800 : message.action === "preview" ? 55000 : 14000);
     // Never replay an acknowledged post after a disconnect.
     try { slot.port.postMessage(message); }
     catch { slot.pending = null; slot.close(); resolve(sendOnce(message)); }
@@ -55,13 +55,20 @@ function nativeRequest(message) {
 
 function callNative(message) {
   if (message.action !== "checkStatus") return nativeRequest(message);
-  return statusInFlight ??= nativeRequest(message).finally(() => { statusInFlight = null; });
+  return statusInFlight ??= nativeRequest(message).then(async reply => {
+    // Only a read-only health check may be replayed after a stale port or app restart.
+    if (reply?.online) return reply;
+    await new Promise(resolve => setTimeout(resolve, 250));
+    return sendOnce(message);
+  }).finally(() => { statusInFlight = null; });
 }
 
 function sendOnce(message) {
   return new Promise(resolve => {
     try {
+      const deadline = setTimeout(() => resolve(null), message.action === "checkStatus" ? 3000 : message.action === "preview" ? 55000 : 14000);
       chrome.runtime.sendNativeMessage(NATIVE_HOST_NAME, message, response => {
+        clearTimeout(deadline);
         resolve(chrome.runtime.lastError ? null : response || null);
       });
     } catch { resolve(null); }
@@ -277,6 +284,7 @@ applyDownloadUiSuppression();
 
 // Initialize default settings and periodic heartbeat
 chrome.runtime.onInstalled.addListener(() => {
+  refreshStatus();
   chrome.storage.local.get(["autoIntercept", "showVideoBar"], (res) => {
     isAutoIntercept = res.autoIntercept ?? true;
     applyDownloadUiSuppression();
@@ -314,6 +322,7 @@ async function refreshStatus() {
 
 // Initial status check & periodic keepalive
 refreshStatus();
+chrome.runtime.onStartup?.addListener(refreshStatus);
 setInterval(refreshStatus, 6000);
 
 // Throttling timers for mediaDetected IPC messages
@@ -798,6 +807,7 @@ async function handleInterceptedDownload(downloadItem, url, requestId) {
 
 // 3. Messaging Bridge (Content Scripts & Popup <-> IDMLite)
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (!message || typeof message.action !== "string" || (sender?.id && sender.id !== chrome.runtime.id)) return false;
   if (message.action === 'warmPreview') {
     let page = sender?.tab?.url || sender?.url || '';
     try {
@@ -829,6 +839,16 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.action === "downloadUrl") {
+    const raw = message.payload?.url;
+    try {
+      if (typeof raw !== "string" || raw.length > 65536 || /[\r\n]/.test(raw)) throw new Error();
+      const target = new URL(raw);
+      if (!["http:", "https:", "magnet:"].includes(target.protocol) || target.username || target.password)
+        throw new Error();
+    } catch {
+      sendResponse({ success: false, error: "Geçersiz indirme adresi." });
+      return false;
+    }
     if (message.payload && message.payload.url) {
       message.payload.url = normalizeGitHubRawUrl(message.payload.url);
       recentTriggeredUrls.set(message.payload.url, Date.now());

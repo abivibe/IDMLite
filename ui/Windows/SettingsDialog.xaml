@@ -361,17 +361,7 @@
                                     </StackPanel>
                                 </Border>
 
-                                <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="16">
-                                    <StackPanel>
-                                        <TextBlock Text="Native Messaging Host (Chrome / Edge / Firefox)" FontSize="13.5" FontWeight="SemiBold" Foreground="{DynamicResource TextBrush}" Margin="0,0,0,6"/>
-                                        <TextBlock Text="Tarayıcıların eklentiyi yerel uygulama olarak doğrudan tanıması için Windows Kayıt Defteri anahtarları yapılandırılır." TextWrapping="Wrap" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,0,0,14"/>
-                                        <WrapPanel Orientation="Horizontal">
-                                            <Button Style="{DynamicResource PrimaryAccentButtonStyle}" Content="{DynamicResource Str_Extension}" Height="34" Padding="14,0" Margin="0,0,8,8" Click="BtnQuickExtension_Click"/>
-                                            <Button Content="Native Host'u Kaydet" Height="34" Padding="14,0" Margin="0,0,8,8" Click="BtnRegisterNativeHost_Click"/>
-                                            <Button Content="Eklenti Klasörünü Aç" Height="34" Padding="14,0" Margin="0,0,0,8" Click="BtnOpenExtensionFolder_Click"/>
-                                        </WrapPanel>
-                                    </StackPanel>
-                                </Border>
+
                             </StackPanel>
 
                             <!-- PAGE 3: Dil & Görünüm -->
@@ -411,7 +401,7 @@
                                 <Border Background="{DynamicResource CardBgBrush}" BorderBrush="{DynamicResource BorderBrush}" BorderThickness="1" CornerRadius="10" Padding="16">
                                     <StackPanel>
                                         <TextBlock Text="IDMLite Download Manager" FontSize="14" FontWeight="Bold" Foreground="{DynamicResource TextBrush}"/>
-                                        <TextBlock Text="Sürüm 1.0.4 • Çok Kanallı İndirme &amp; BitTorrent Motoru" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
+                                        <TextBlock Text="Sürüm 1.0.4.1 • Çok Kanallı İndirme &amp; BitTorrent Motoru" FontSize="12" Foreground="{DynamicResource TextSecondaryBrush}" Margin="0,4,0,0"/>
                                     </StackPanel>
                                 </Border>
                             </StackPanel>

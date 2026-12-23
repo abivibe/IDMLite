@@ -678,7 +678,7 @@ public partial class MainWindow : Window
     private void UpdateTotalSpeed()
     {
         double speed = _httpSpeed + Torrents.Jobs.Sum(job => job.Summary.SpeedBytesPerSec);
-        LblTotalSpeed.Text = $"{LocalizationManager.Instance.Get("Str_TotalSpeedClean", "Toplam Hız:")} {DownloadItemViewModel.FormatBytes((long)speed)}/s";
+        LblTotalSpeed.Text = $"{LocalizationManager.Instance.Get("Str_TotalSpeedClean", "Toplam Hız:")} {DownloadSegment.FormatSpeed(speed)}";
     }
 
     private void UpdateStatusBar()
@@ -704,7 +704,7 @@ public partial class MainWindow : Window
 
         var s = _settingsManager.Current;
         LblSpeedLimitStatus.Text = s.SpeedLimitEnabled && s.SpeedLimitBytesPerSec > 0
-            ? $"• {loc.Get("Str_SpeedLimit", "Hız Sınırı:")} {DownloadItemViewModel.FormatBytes(s.SpeedLimitBytesPerSec)}/s"
+            ? $"• {loc.Get("Str_SpeedLimit", "Hız Sınırı:")} {DownloadSegment.FormatSpeed(s.SpeedLimitBytesPerSec)}"
             : "";
 
         UpdateTotalSpeed();
@@ -1071,11 +1071,6 @@ public partial class MainWindow : Window
         }
     }
 
-    private void BtnExtension_Click(object sender, RoutedEventArgs e)
-    {
-        SettingsDialog.OpenBrowserExtensionHelper(this);
-    }
-
     private void BtnSupport_Click(object sender, RoutedEventArgs e)
     {
         var dlg = new SupportDialog { Owner = this };
@@ -1098,7 +1093,7 @@ public partial class MainWindow : Window
     private void MenuAbout_Click(object sender, RoutedEventArgs e)
     {
         MessageBox.Show(
-            "IDMLite v1.0.4\n\nAçık Kaynak Kodlu Çok Kanallı İndirme Yöneticisi\n\n• Multi-Thread Eşzamanlı Parça İndirme (Range Request)\n• HLS (.m3u8) Video İndirme Motoru\n• Manifest V3 Tarayıcı Video Yakalama Paneli\n• Native Messaging Host & Yerel REST IPC",
+            "IDMLite v1.0.4.1\n\nAçık Kaynak Kodlu Çok Kanallı İndirme Yöneticisi\n\n• Multi-Thread Eşzamanlı Parça İndirme (Range Request)\n• HLS (.m3u8) Video İndirme Motoru\n• Manifest V3 Tarayıcı Video Yakalama Paneli\n• Native Messaging Host & Yerel REST IPC",
             "Hakkında - IDMLite",
             MessageBoxButton.OK,
             MessageBoxImage.Information);

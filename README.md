@@ -2,13 +2,19 @@
 
 IDMLite is an open-source desktop application that allows you to easily and quickly download videos, music, and files from the internet.
 
-## v1.0.4
+## v1.0.4.1
 
-The native Rust library handles HTTP transport (including resolver requests), byte ranges, rate calculations, HLS playlist selection, social page and CDN matching, link extraction, native action validation, torrent monitoring and WPF display policies. The extension loads the Rust capture module as WebAssembly. The social worker uses Rust for YouTube metadata and public MP4 transfers, with yt-dlp for signed stream metadata and FFmpeg for muxing. The release no longer builds or loads Dart.
+Parallel downloads resume stalled ranges and write only contiguous data to disk. Automatic speed control aims to leave about 10% of measured bandwidth available. The extension reconnects after desktop restarts. A startup guide replaces extension installation options.
 
-WPF and the C# host manage the UI, queue, file writes, checkpoints, scoped cookies, redirects, provider-specific workflows and IPC. MonoTorrent handles peer transfers. Authenticated, audio-only and fallback jobs can still use yt-dlp. The browser API bindings and page integration use JavaScript.
+### Architecture and build
 
-Build on Windows x64 with the MSVC Rust toolchain, the wasm32-unknown-unknown target and Visual Studio C++ build tools. Run `scripts/build.ps1` followed by `installer/build_installer.ps1`. Cargo builds `idmlite_app.dll` and `idm_social_engine.exe` when the core project builds. Regenerate `extension/capture.js` with `scripts/build_capture.ps1` after changes to `idmlite_app/capture.rs`.
+- C# and WPF manage the interface, queue, recovery and browser messaging. MonoTorrent handles peer transfers.
+- Rust handles HTTP transfers, byte ranges, HLS selection, link detection and YouTube downloads. The worker uses yt-dlp for signed stream metadata and FFmpeg to merge video and audio.
+- JavaScript connects the browser APIs to the Rust capture module compiled to WebAssembly. Edit `idmlite_app/capture.rs` and regenerate `extension/capture.js` with `scripts/build_capture.ps1`.
+
+For a Windows x64 build, install the Visual Studio C++ tools and Rust MSVC toolchain, then run `rustup target add wasm32-unknown-unknown`. The .NET build invokes Cargo to produce `idmlite_app.dll` and `idm_social_engine.exe`.
+
+The release scripts expect .NET SDK 9.0.320 in `installer/toolchain/dotnet`, plus Node.js 24.22.1, yt-dlp, FFmpeg and FFprobe executables in `ui/`. Run `scripts/build.ps1` for tests and staging, then `installer/build_installer.ps1` for the installer. Use Inno Setup for packaging. The desktop app shows manual extension instructions each time you open its main window after launch.
 
 ## Key Features
 
@@ -52,6 +58,20 @@ Compare the installer SHA-256 with the checksum in the matching GitHub release.
 # IDMLite - Hızlı ve Kolay Dosya İndirme Yöneticisi
 
 IDMLite, internet üzerindeki video, müzik ve dosyaları bilgisayarınıza yüksek hızda ve kolayca indirmenizi sağlayan açık kaynaklı bir masaüstü uygulamasıdır.
+
+## v1.0.4.1
+
+Paralel indirmelerde takılan parçalar kaldığı yerden devam eder. Dosya yalnızca sırasıyla yazılan veri kadar büyür. Otomatik hız denetimi ölçülen bant genişliğinin yaklaşık %10’unu diğer kullanımlara ayırmayı hedefler. Eklenti, uygulama yeniden açıldığında tekrar bağlanır. Açılıştaki rehber eklentinin nasıl kurulacağını gösterir.
+
+### Mimari ve derleme
+
+- C# ve WPF arayüzü, indirme kuyruğunu, kurtarma işlemlerini ve tarayıcı iletişimini yönetir. Eşler arası aktarımları MonoTorrent yürütür.
+- Rust HTTP aktarımlarını, parça planlamasını, HLS seçimini, bağlantı algılamayı ve YouTube indirmelerini yönetir. İmzalı akış bilgileri için yt-dlp, görüntü ve sesi birleştirmek için FFmpeg kullanılır.
+- JavaScript, tarayıcı API’lerini WebAssembly olarak derlenen Rust modülüne bağlar. Yakalama kurallarını `idmlite_app/capture.rs` içinde düzenleyip `scripts/build_capture.ps1` ile `extension/capture.js` dosyasını yeniden üretin.
+
+Windows x64 için Visual Studio C++ araçlarını ve Rust MSVC araç zincirini kurun. Ardından `rustup target add wasm32-unknown-unknown` komutunu çalıştırın. .NET derlemesi Cargo üzerinden `idmlite_app.dll` ve `idm_social_engine.exe` dosyalarını üretir.
+
+Sürüm betikleri `installer/toolchain/dotnet` altında .NET SDK 9.0.320, `ui/` altında Node.js 24.22.1, yt-dlp, FFmpeg ve FFprobe çalıştırılabilir dosyalarını arar. Testler ve paket hazırlığı için `scripts/build.ps1`, kurucu için `installer/build_installer.ps1` betiğini çalıştırın. Paketleme için Inno Setup gerekir. Uygulama her başlatıldığında ana pencere ilk kez açılırken eklenti kurulum rehberi gösterilir.
 
 ## Temel Özellikler
 

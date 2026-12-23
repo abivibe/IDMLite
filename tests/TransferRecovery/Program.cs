@@ -22,6 +22,41 @@ string root = Path.Combine(Path.GetTempPath(), "IDMLite-transfer-" + Guid.NewGui
 Directory.CreateDirectory(root);
 using var server = new RangeFixture();
 try {
+    var budget = new BandwidthBudget();
+    const long mb = 1024 * 1024;
+    budget.Sample(0, 0, false);
+    Check(budget.Sample(mb, 1, true) == 0 && budget.Sample(41 * mb, 5, true) == 9 * mb,
+        "One aggregate cap reserves ten percent of measured throughput");
+    Check(budget.Sample(77 * mb, 9, true) == 9 * mb && budget.Sample(86 * mb, 10, false) == 0,
+        "A throttled sample never compounds the cap, and idle resets it");
+    var capacitySettings = new SettingsManager(Path.Combine(root, "capacity-state"));
+    capacitySettings.Current.MaxConcurrentDownloads = 1;
+    using (var queue = new DownloadQueueManager(capacitySettings))
+    {
+        var oversized = new DownloadTask { Url = server.Url + "oversized.bin", SaveDirectory = root, FileName = "oversized.bin", IsDirect = true };
+        var next = new DownloadTask { Url = server.Url + "next.bin", SaveDirectory = root, FileName = "next.bin", IsDirect = true };
+        queue.Add(oversized, true);
+        await Until(() => oversized.Status == DownloadStatus.Error && oversized.ErrorMessage != null);
+        queue.Add(next, true);
+        await Until(() => next.Status == DownloadStatus.Completed);
+        Check(oversized.Status == DownloadStatus.Error && !oversized.ResumeOnRestart &&
+            oversized.ErrorMessage?.Contains("GiB") == true && !File.Exists(oversized.WorkingPath),
+            "Insufficient space releases the only queue slot without retry or allocation");
+        Check(File.ReadAllBytes(next.FullPath).SequenceEqual(server.Data), "Next direct download finishes intact");
+    }
+    if (OperatingSystem.IsWindows())
+    {
+        string path = Path.Combine(root, "large.bin");
+        using var large = new SegmentedDownloader(server.Url + "large.bin", path, 4) { SkipResolver = true };
+        var progress = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        large.ProgressChanged += (_, e) => { if (e.SpeedBytesPerSec > 0) progress.TrySetResult(); };
+        var running = large.StartAsync();
+        try { await progress.Task.WaitAsync(TimeSpan.FromSeconds(12)); }
+        finally { large.Pause(); await running.WaitAsync(TimeSpan.FromSeconds(8)); }
+        Check(large.Status == DownloadStatus.Paused && new FileInfo(path).Length == large.Segments.Sum(s => s.DownloadedBytes) &&
+            new FileInfo(path).Length is > 0 and < 512L * 1024 * 1024,
+            "Large range file grows only by committed bytes and pauses promptly");
+    }
     var archiveSettings = new SettingsManager(Path.Combine(root, "archives-state"));
     string compressed = Path.Combine(root, "Compressed");
     archiveSettings.Current.DefaultDownloadDirectory = root;
@@ -94,6 +129,31 @@ try {
     Check(AdaptiveTransferEngine.Plan(long.MaxValue, 32).Count == 32, "Very large files stay within the 32-part limit without integer overflow");
     Check(planned.Zip(planned.Skip(1)).All(pair => pair.First.EndByte + 1 == pair.Second.StartByte), "Adaptive parts do not overlap or leave gaps");
     Check(AdaptiveTransferEngine.Plan(1, 32).Single().TotalBytes == 1, "One-byte file is represented correctly");
+    Check(DownloadSegment.FormatSpeed(1).EndsWith(" MB/s") &&
+        DownloadSegment.FormatSpeed(1) != DownloadSegment.FormatSpeed(0) &&
+        DownloadSegment.FormatSpeed(1048576) == $"{1:0.00} MB/s",
+        "Low network rates are not rounded down to zero MB/s");
+    Check(AdaptiveTransferEngine.Plan(128 * 1024, 4).Count >= 2, "Rust splits small range-capable files");
+    int serialPhase = ++server.Phase;
+    using (var serial = new SegmentedDownloader(server.Url + "serial", Path.Combine(root, "serial.bin"), 1) { SkipResolver = true }) {
+        await serial.StartAsync();
+        Check(server.Requests.Count(r => r.Phase == serialPhase) >= 2 &&
+            File.ReadAllBytes(serial.DestinationPath).SequenceEqual(server.Data), "One allowed connection fetches successive byte ranges");
+    }
+    using (var plain = new SegmentedDownloader(server.Url + "plain", Path.Combine(root, "plain.bin"), 4) { SkipResolver = true }) {
+        await plain.StartAsync();
+        Check(!plain.SupportsRange && plain.Segments.Count == 1 && plain.Segments.All(s => s.IsCompleted) &&
+            File.ReadAllBytes(plain.DestinationPath).SequenceEqual(server.Data), "Server ignoring ranges uses one stream without duplicate transfers");
+    }
+    int stallPhase = ++server.Phase;
+    using (var stalled = new SegmentedDownloader(server.Url + "stall.mp4", Path.Combine(root, "stall.mp4"), 4) { SkipResolver = true }) {
+        var run = stalled.StartAsync();
+        await Until(() => server.Requests.Any(r => r.Phase == stallPhase && r.Start == 4 * 1024 * 1024), 6500);
+        Check(!run.IsCompleted, "A freed connection starts the next range while another response is stalled");
+        await run.WaitAsync(TimeSpan.FromSeconds(18));
+        Check(server.Requests.Any(r => r.Phase == stallPhase && r.Start == 1024 * 1024 + 8192) &&
+            File.ReadAllBytes(stalled.DestinationPath).SequenceEqual(server.Data), "Stalled video range reconnects at the missing byte without corruption");
+    }
     string balanced = Path.Combine(root, "balanced.bin");
     using (var download = new SegmentedDownloader(server.Url + "balanced", balanced, 4) { SkipResolver = true, TotalBytes = server.Data.Length }) {
         await download.StartAsync();
@@ -169,6 +229,12 @@ try {
             "Encrypted recovery retains credentials needed to continue the transfer");
         queue.Pause(item);
         await Until(() => item.Downloader == null);
+        var pausedBytes = File.ReadAllBytes(item.WorkingPath);
+        Check(pausedBytes.Length > 0 && pausedBytes.Length < server.Data.Length &&
+            pausedBytes.Length == RecoveryStore.Load(item.RecoveryFilePath!)?.Http?.Segments.Sum(s => s.DownloadedBytes) &&
+            pausedBytes.AsSpan().SequenceEqual(server.Data.AsSpan(0, pausedBytes.Length)),
+            "Paused file is exactly the checkpointed prefix without zero-filled gaps");
+        Console.WriteLine($"Partial file: {pausedBytes.Length} bytes, metadata: {new FileInfo(item.RecoveryFilePath!).Length} bytes");
         Check(RecoveryStore.Load(item.RecoveryFilePath!)?.Task.Status == DownloadStatus.Paused, "Explicit pause is persisted and is not auto-resumed");
         File.WriteAllBytes(item.RecoveryFilePath!, new byte[] { 1, 2, 3 });
         Check(RecoveryStore.Load(item.RecoveryFilePath!)?.Task.Id == item.Id, "Corrupt checkpoint falls back to the last valid atomic backup");
@@ -183,7 +249,8 @@ try {
         server.Version = 1; server.FailuresRemaining = 4;
         var retrying = new DownloadTask { Url = server.Url + "flaky", SaveDirectory = root, FileName = "retry.bin", IsDirect = true, ConnectionCount = 4 };
         queue.Add(retrying, true);
-        await Until(() => retrying.Status == DownloadStatus.Error);
+        // The downloader reports Error before the queue classifies the failure.
+        await Until(() => retrying.Status == DownloadStatus.Error && retrying.Downloader == null);
         Check(retrying.ResumeOnRestart && retrying.RetryAfterUtc.HasValue, "Temporary server/network failures schedule a recovery retry");
         await Until(() => retrying.Status == DownloadStatus.Completed);
         Check(File.ReadAllBytes(retrying.FullPath).SequenceEqual(server.Data), "Download recovers automatically when connectivity returns");
@@ -203,6 +270,7 @@ try {
                 return checkpoint != null && RecoveryStore.Load(checkpoint)?.Http?.Segments.Sum(s => s.DownloadedBytes) > 1024 * 1024; });
         } finally { child.Kill(entireProcessTree: true); await child.WaitForExitAsync(); }
         var saved = RecoveryStore.Load(checkpoint!)!;
+        Check(new FileInfo(checkpoint!).Length < 64 * 1024, "Recovery metadata stays small and contains no payload");
         long savedBytes = saved.Http!.Segments.Sum(s => s.DownloadedBytes);
         Check(savedBytes > 0 && savedBytes < server.Data.Length, "Abruptly killed process leaves a readable durable partial checkpoint");
         File.Delete(Path.Combine(crashSettings.StorageDirectory, "downloads.json"));
@@ -213,8 +281,10 @@ try {
         await Until(() => recovered.Status is DownloadStatus.Completed or DownloadStatus.Error);
         Check(recovered.Status == DownloadStatus.Completed && File.ReadAllBytes(recovered.FullPath).SequenceEqual(server.Data), "After restart, .idmlitemeta alone recovers and completes the exact file");
         var newRequests = server.Requests.Where(r => r.Phase == phase).ToList();
-        Check(newRequests.Any(r => saved.Http.Segments.Any(s => s.DownloadedBytes > 0 && !s.IsCompleted && s.CurrentByte == r.Start)), "Restart resumes from saved byte offsets rather than zero");
-        Check(newRequests.Sum(r => r.End - r.Start + 1) < server.Data.Length, "Restart does not redownload already checkpointed bytes");
+        // A contiguous checkpoint may end exactly at a logical segment boundary.
+        Check(newRequests.Min(r => r.Start) == savedBytes, "Restart begins at the first missing byte");
+        Check(newRequests.Sum(r => r.End - r.Start + 1) == server.Data.Length - savedBytes,
+            "Restart requests exactly the remaining bytes");
     }
 
     var cache = new MediaProbeCache { Budget = TimeSpan.FromMilliseconds(180) };
@@ -252,6 +322,23 @@ sealed class RangeFixture : IDisposable
         bool counted = false;
         try {
             var request = context.Request; var response = context.Response;
+            if (request.Url!.AbsolutePath is "/oversized.bin" or "/large.bin")
+            {
+                long size = request.Url.AbsolutePath == "/oversized.bin" ? 1L << 55 : 512L << 20;
+                response.AddHeader("Accept-Ranges", "bytes");
+                response.ContentLength64 = size;
+                if (request.HttpMethod == "HEAD") { response.Close(); return; }
+                var bounds = request.Headers["Range"]![6..].Split('-');
+                long startByte = long.Parse(bounds[0]), endByte = long.Parse(bounds[1]);
+                response.StatusCode = 206;
+                response.AddHeader("Content-Range", $"bytes {startByte}-{endByte}/{size}");
+                response.ContentLength64 = endByte - startByte + 1;
+                for (long i = startByte; i <= endByte; i += 8192) {
+                    await response.OutputStream.WriteAsync(Data.AsMemory(0, (int)Math.Min(8192, endByte - i + 1)));
+                    await Task.Delay(10);
+                }
+                response.Close(); return;
+            }
             if (request.Url!.AbsolutePath is "/archive" or "/document" or "/program")
             {
                 if (request.HttpMethod == "HEAD") { response.StatusCode = 405; response.Close(); return; }
@@ -279,7 +366,7 @@ sealed class RangeFixture : IDisposable
             if (request.Url.AbsolutePath != "/unadvertised") response.AddHeader("Accept-Ranges", "bytes");
             response.AddHeader("ETag", etag);
             int start = 0, end = data.Length - 1;
-            if (request.Headers["Range"] is string range && (request.Headers["If-Range"] == null || request.Headers["If-Range"] == etag)) {
+            if (request.Url.AbsolutePath != "/plain" && request.Headers["Range"] is string range && (request.Headers["If-Range"] == null || request.Headers["If-Range"] == etag)) {
                 var parts = range[6..].Split('-'); start = int.Parse(parts[0]); end = int.Parse(parts[1]); response.StatusCode = 206;
                 if (request.Url.AbsolutePath == "/release-asset") end = Math.Min(end, start + 1024 * 1024 - 1);
                 response.AddHeader("Content-Range", $"bytes {start}-{end}/{data.Length}");
@@ -298,6 +385,8 @@ sealed class RangeFixture : IDisposable
                 }
                 for (int pos = start; pos <= end; pos += 8192) {
                     await response.OutputStream.WriteAsync(data.AsMemory(pos, Math.Min(8192, end - pos + 1)));
+                    if (request.Url.AbsolutePath == "/stall.mp4" && start == 1024 * 1024 && pos == start)
+                        await Task.Delay(25000);
                     if (request.Url!.AbsolutePath == "/slow") await Task.Delay(12);
                     if (request.Url.AbsolutePath == "/benchmark") await Task.Delay(4);
                 }

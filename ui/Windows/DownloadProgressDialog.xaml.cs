@@ -92,7 +92,7 @@ public partial class DownloadProgressDialog : Window
         string verifiedSuffix = _task.IsVerified ? $" ({loc.Get("Str_Verified", "Doğrulandı").Replace("✅", "").Trim()} ✓)" : "";
         TxtStatus.Text = _task.Status switch
         {
-            DownloadStatus.Queued => loc.Get("Str_Connecting", "Bağlanıyor..."),
+            DownloadStatus.Queued => loc.Get("Str_Queued", "Sırada"),
             DownloadStatus.Connecting => loc.Get("Str_Connecting", "Bağlanıyor..."),
             DownloadStatus.Downloading => loc.Get("Str_Downloading", "İndiriliyor"),
             DownloadStatus.Paused => loc.Get("Str_Paused", "Duraklatıldı"),
@@ -111,6 +111,7 @@ public partial class DownloadProgressDialog : Window
             DownloadStatus.Error => loc.Get("Str_StatusErrorShort", "Hata"),
             DownloadStatus.Verifying => loc.Get("Str_Verifying", "Bütünlük sınanıyor..."),
             DownloadStatus.Assembling => loc.Get("Str_Assembling", "Parçalar birleştiriliyor..."),
+            DownloadStatus.Queued => loc.Get("Str_Queued", "Sırada"),
             _ => loc.Get("Str_Connecting", "Bağlanıyor...")
         };
 
@@ -171,7 +172,7 @@ public partial class DownloadProgressDialog : Window
         bool showLiveSpeed = _task.Status == DownloadStatus.Downloading;
         TxtSpeedSep.Visibility = showLiveSpeed ? Visibility.Visible : Visibility.Collapsed;
         TxtSpeed.Visibility = showLiveSpeed ? Visibility.Visible : Visibility.Collapsed;
-        TxtSpeed.Text = showLiveSpeed ? $"{(_task.SpeedBytesPerSec / (1024.0 * 1024.0)):0.00} MB/s" : "";
+        TxtSpeed.Text = showLiveSpeed ? DownloadSegment.FormatSpeed(_task.SpeedBytesPerSec) : "";
 
         bool showEta = showLiveSpeed && _task.TimeRemaining.HasValue;
         TxtEtaSep.Visibility = showEta ? Visibility.Visible : Visibility.Collapsed;

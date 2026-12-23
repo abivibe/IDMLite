@@ -118,7 +118,8 @@ chrome.runtime.sendNativeMessage = (name, message, callback) => {
     let worker;
     await until(async () => { worker = (await cdp.send('Target.getTargets')).targetInfos.find(t => t.type === 'service_worker' && t.url.startsWith('chrome-extension://' + id + '/')); return !!worker; }, 'extension worker');
     const workerSession = (await cdp.send('Target.attachToTarget', { targetId: worker.targetId, flatten: true })).sessionId;
-    assert.equal(await cdp.evaluate(workerSession, `typeof globalThis.idmCapture?.capture`), 'function');
+    await until(async () => (await cdp.evaluate(workerSession, `typeof globalThis.idmCapture?.capture`)) === 'function',
+      'Rust capture module initialization');
     assert.equal(await cdp.evaluate(workerSession, `(async () => {
       await checkIDMLiteStatus();
       const count = fixturePorts;
@@ -167,7 +168,7 @@ chrome.runtime.sendNativeMessage = (name, message, callback) => {
     await until(() => cdp.evaluate(popupSession, `!!document.querySelector('.media-title')`), 'popup media fixture');
     assert.equal(await cdp.evaluate(popupSession, `document.querySelector('.media-title').title`), maliciousUrl);
     assert.equal(await cdp.evaluate(popupSession, `document.querySelectorAll('#fixture-injected, #fixture-sub').length`), 0);
-    fs.writeFileSync(path.join(root, brave ? 'installer/verification/brave-download-1.0.1.json' : 'installer/verification/browser-download-1.0.1.json'), JSON.stringify({ browser: version.product, capturedOnce: true, filenameHeldUntilAcceptance: true, browserUiDisabled: true, noBrowserFile: true, browserEntryErased: true, authenticatedDummyNativeHandoff: true, popupHtmlInjectionRejected: true }, null, 2));
+    fs.writeFileSync(path.join(root, brave ? 'installer/verification/brave-download.json' : 'installer/verification/browser-download.json'), JSON.stringify({ browser: version.product, capturedOnce: true, filenameHeldUntilAcceptance: true, browserUiDisabled: true, noBrowserFile: true, browserEntryErased: true, authenticatedDummyNativeHandoff: true, popupHtmlInjectionRejected: true }, null, 2));
     console.log('PASS: real Chromium extension authenticates handoff, holds filename, hides browser UI, transfers once and cancels/erases browser download');
     console.log('PASS: real Chromium popup displays hostile URL and content type as text without injecting elements');
     console.log('PASS: real Chromium authenticates background prefetch and keeps ready metadata in session cache');

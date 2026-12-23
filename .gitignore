@@ -8,9 +8,6 @@
 
 # Build outputs
 bin/
-!/dart_engine/bin/
-/dart_engine/bin/*
-!/dart_engine/bin/dart_engine.dart
 obj/
 publish/
 Debug/
@@ -39,11 +36,6 @@ IDMLite_Setup_*.zip
 .env
 .env.*
 !.env.example
-
-# Dart engine build artifacts
-dart_engine/.dart_tool/
-dart_engine/build/
-dart_engine/.packages
 
 # Installer output and verification artifacts
 installer/dist_app/

@@ -34,6 +34,27 @@ public class SettingsManager
 
     public AppSettings Current { get; private set; }
 
+    // A short-lived native host must never create or rewrite the desktop settings.
+    internal static string? ReadBridgeToken()
+    {
+        var directory = Environment.GetEnvironmentVariable("IDMLITE_DATA_DIR") ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "IDMLite");
+        foreach (var file in new[] { "settings.json", "settings.json.bak" })
+        {
+            try
+            {
+                using var stream = File.Open(Path.Combine(directory, file), FileMode.Open, FileAccess.Read,
+                    FileShare.ReadWrite | FileShare.Delete);
+                using var json = JsonDocument.Parse(stream);
+                if (json.RootElement.TryGetProperty("IpcToken", out var property) &&
+                    property.ValueKind == JsonValueKind.String && property.GetString() is { Length: >= 32 } token)
+                    return token;
+            }
+            catch (Exception e) when (e is IOException or UnauthorizedAccessException or JsonException or InvalidOperationException) { }
+        }
+        return null;
+    }
+
     public SettingsManager(string? storageDirectory = null)
     {
         string? overrideDirectory = Environment.GetEnvironmentVariable("IDMLITE_DATA_DIR");

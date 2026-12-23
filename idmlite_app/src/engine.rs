@@ -165,7 +165,8 @@ unsafe extern "C" fn hls_parse(text: *const c_char, master: i32) -> *mut c_char 
 #[unsafe(no_mangle)]
 extern "C" fn segment_plan(size: i64, connections: i32) -> *mut c_char {
     let size = size.max(1);
-    let count = i64::from(connections.clamp(1, 32)).min((size - 1) / 262144 + 1);
+    let minimum = if size >= 65536 { 2 } else { 1 };
+    let count = i64::from(connections.clamp(1, 32)).min(((size - 1) / 262144 + 1).max(minimum));
     let ends: Vec<_> = (1..=count)
         .map(|i| i * (size / count) + i.min(size % count) - 1)
         .collect();

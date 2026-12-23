@@ -31,17 +31,38 @@ public static class NativeMessagingHandler
             if (action == RustEngine.Action.Unsupported)
                 return """{"success":false,"error":"Unsupported native action."}"""u8.ToArray();
 
-            string name = NativePipe.Name(new SettingsManager().Current.IpcToken);
-            using var pipe = new NamedPipeClientStream(".", name, PipeDirection.InOut, NativePipe.Options);
-            try { await pipe.ConnectAsync(500).ConfigureAwait(false); }
-            catch (TimeoutException) when (action == RustEngine.Action.Download)
+            bool launched = false;
+            var clock = Stopwatch.StartNew();
+            int budget = action == RustEngine.Action.Download ? 4000 : 1100;
+            using var pipe = await ConnectAsync().ConfigureAwait(false);
+            if (pipe == null) return offline;
+
+            async Task<NamedPipeClientStream?> ConnectAsync()
             {
-                if (Environment.ProcessPath is not string exe) return offline;
-                using var started = Process.Start(new ProcessStartInfo(exe)
+                while (clock.ElapsedMilliseconds < budget)
                 {
-                    Arguments = "--minimized", UseShellExecute = false, CreateNoWindow = true
-                });
-                await pipe.ConnectAsync(3000).ConfigureAwait(false);
+                    if (SettingsManager.ReadBridgeToken() is string token)
+                    {
+                        var client = new NamedPipeClientStream(".", NativePipe.Name(token), PipeDirection.InOut, NativePipe.Options);
+                        try
+                        {
+                            await client.ConnectAsync(350).ConfigureAwait(false);
+                            return client;
+                        }
+                        catch (TimeoutException) { client.Dispose(); }
+                        catch { client.Dispose(); throw; }
+                    }
+                    if (!launched && action == RustEngine.Action.Download && Environment.ProcessPath is string exe)
+                    {
+                        using var started = Process.Start(new ProcessStartInfo(exe)
+                        {
+                            Arguments = "--minimized", UseShellExecute = false, CreateNoWindow = true
+                        });
+                        launched = true;
+                    }
+                    await Task.Delay(100).ConfigureAwait(false);
+                }
+                return null;
             }
 
             using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(action == RustEngine.Action.Preview ? 49 : 8));

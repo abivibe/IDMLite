@@ -8,8 +8,8 @@ $scriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 $rootDir = Split-Path -Parent $scriptDir
 $issPath = Join-Path $rootDir "installer\setup.iss"
 $outDir = Join-Path $rootDir "installer\output"
-$payloadExe = Join-Path $outDir "IDMLite_Payload_v1.0.4.exe"
-$innoOutExe = Join-Path $outDir "IDMLite_Setup_v1.0.4.exe"
+$payloadExe = Join-Path $outDir "IDMLite_Payload_v1.0.4.1.exe"
+$innoOutExe = Join-Path $outDir "IDMLite_Setup_v1.0.4.1.exe"
 $stubOutDir = Join-Path $outDir "setup_stub"
 $dotnet = Join-Path $rootDir "installer\toolchain\dotnet\dotnet.exe"
 if (!(Test-Path -LiteralPath $dotnet)) { $dotnet = "dotnet" }
@@ -27,10 +27,10 @@ if (-not ($ReuseExistingPayload -and (Test-Path -LiteralPath $payloadExe))) {
     foreach ($asset in @('extension\capture.js','extension_firefox\capture.js','RUST-THIRD-PARTY-NOTICES.txt')) {
         if (!(Test-Path -LiteralPath (Join-Path $dist $asset))) { throw "Missing Rust release asset: $asset" }
     }
-    if ((& (Join-Path $dist 'idm_social_engine.exe') --version) -ne 'IDMLite Rust 1.0.4') {
+    if ((& (Join-Path $dist 'idm_social_engine.exe') --version) -ne 'IDMLite Rust 1.0.4.1') {
         throw 'Unexpected social engine version.'
     }
-    if ((Get-Item -LiteralPath (Join-Path $dist 'IDMLite.exe')).VersionInfo.FileVersion -ne '1.0.4.0') {
+    if ((Get-Item -LiteralPath (Join-Path $dist 'IDMLite.exe')).VersionInfo.FileVersion -ne '1.0.4.1') {
         throw 'Unexpected staged application version. Run scripts/build.ps1 before packaging.'
     }
     $isccCandidates = @(
@@ -118,10 +118,10 @@ try {
 }
 
 if (Test-Path -LiteralPath $finalSetup) {
-    $rootSetup = Join-Path $rootDir 'IDMLite_Setup_v1.0.4.exe'
+    $rootSetup = Join-Path $rootDir 'IDMLite_Setup_v1.0.4.1.exe'
     Copy-Item -LiteralPath $finalSetup -Destination $rootSetup -Force
     $hash = (Get-FileHash -LiteralPath $rootSetup -Algorithm SHA256).Hash
-    "$hash  IDMLite_Setup_v1.0.4.exe" | Set-Content -LiteralPath "$rootSetup.sha256" -Encoding ascii
+    "$hash  IDMLite_Setup_v1.0.4.1.exe" | Set-Content -LiteralPath "$rootSetup.sha256" -Encoding ascii
     $size = (Get-Item -LiteralPath $finalSetup).Length
     $sizeMb = [Math]::Round($size / (1024 * 1024), 2)
     Write-Host "`n[SUCCESS] Single-file Custom WPF Installer created!" -ForegroundColor Green

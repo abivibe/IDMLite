@@ -162,7 +162,6 @@
         <!-- Tools Dropdown Menu -->
         <ContextMenu x:Key="ToolsDropdownMenu">
             <MenuItem Header="{DynamicResource Str_Settings}" InputGestureText="Ctrl+O" Click="BtnSettings_Click"/>
-            <MenuItem Header="{DynamicResource Str_Extension}" Click="BtnExtension_Click"/>
             <Separator/>
             <MenuItem Header="{DynamicResource Str_ResumeAll}" Click="BtnResumeAll_Click"/>
             <MenuItem Header="{DynamicResource Str_StopAll}" Click="BtnStopAll_Click"/>
@@ -771,7 +770,7 @@
                                 </DataGridTemplateColumn>
 
                                 <!-- Speed -->
-                                <DataGridTextColumn ElementStyle="{StaticResource DownloadCellText}" Header="{DynamicResource Str_ColSpeed}" Binding="{Binding SpeedFormatted}" Width="72"/>
+                                <DataGridTextColumn ElementStyle="{StaticResource DownloadCellText}" Header="{DynamicResource Str_ColSpeed}" Binding="{Binding SpeedFormatted}" Width="110"/>
 
                                 <!-- Time Left -->
                                 <DataGridTextColumn ElementStyle="{StaticResource DownloadCellText}" Header="{DynamicResource Str_ColTimeLeft}" Binding="{Binding TimeRemainingFormatted}" Width="88"/>

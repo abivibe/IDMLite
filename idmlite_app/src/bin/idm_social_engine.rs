@@ -236,7 +236,7 @@ async fn extract_formats(id: &VideoId, ffmpeg: &Path) -> Result<(String, Vec<Tra
 async fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().collect();
     if args.get(1).is_some_and(|s| s == "--version") {
-        println!("IDMLite Rust {}", env!("CARGO_PKG_VERSION"));
+        println!("IDMLite Rust {}", env!("CARGO_PKG_VERSION").replace('+', "."));
         return Ok(());
     }
     ensure!(args.len() >= 3, "missing arguments");

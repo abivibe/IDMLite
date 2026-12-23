@@ -236,7 +236,7 @@ public class IpcServer : IDisposable
         var snapshot = _queueManager.GetTasksSnapshot();
         return new
         {
-            status = "ok", online = true, appName = "IDMLite", version = "1.0.4",
+            status = "ok", online = true, appName = "IDMLite", version = "1.0.4.1",
             activeCount = authorized ? snapshot.Count(t => t.Status == DownloadStatus.Downloading) : 0,
             queueCount = authorized ? snapshot.Count : 0
         };

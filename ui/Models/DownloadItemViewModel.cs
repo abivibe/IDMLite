@@ -51,7 +51,7 @@ public class DownloadItemViewModel : INotifyPropertyChanged
             return _task.Status switch
             {
                 DownloadStatus.Queued when !IsSingleFile => loc.Get("Torrent_Ready"),
-                DownloadStatus.Queued => loc.Get("Str_Connecting", "Queued"),
+                DownloadStatus.Queued => loc.Get("Str_Queued", "Queued"),
                 DownloadStatus.Connecting => loc.Get("Str_Connecting", "Connecting..."),
                 DownloadStatus.Downloading => loc.Get("Str_Downloading", "Downloading"),
                 DownloadStatus.Paused => loc.Get("Str_Paused", "Paused"),
@@ -79,7 +79,7 @@ public class DownloadItemViewModel : INotifyPropertyChanged
             return _task.Status switch
             {
                 DownloadStatus.Queued when !IsSingleFile => loc.Get("Torrent_Ready"),
-                DownloadStatus.Queued => loc.Get("Str_Connecting", "Queued"),
+                DownloadStatus.Queued => loc.Get("Str_Queued", "Queued"),
                 DownloadStatus.Connecting => loc.Get("Str_Connecting", "Connecting..."),
                 DownloadStatus.Downloading => loc.Get("Str_Downloading", "Downloading"),
                 DownloadStatus.Paused => loc.Get("Str_Paused", "Paused"),
@@ -128,8 +128,7 @@ public class DownloadItemViewModel : INotifyPropertyChanged
         {
             if (!DisplayFlags.HasFlag(AppLogic.Display.Speed))
                 return "-";
-            if (!IsSingleFile) return $"{FormatBytes((long)_task.SpeedBytesPerSec)}/s";
-            return $"{(_task.SpeedBytesPerSec / (1024.0 * 1024.0)):0.00} MB/s";
+            return DownloadSegment.FormatSpeed(_task.SpeedBytesPerSec);
         }
     }
 

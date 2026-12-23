@@ -16,7 +16,6 @@ public partial class MainWindow : Window
     private SetupLocalization.Strings _str = SetupLocalization.Get("tr");
     private bool _isInstalling;
     private bool _installFailed;
-    private readonly List<DetectedBrowser> _detectedBrowsers;
     private readonly Grid[] _pages;
     private readonly TranslateTransform[] _pageTransforms;
 
@@ -26,9 +25,6 @@ public partial class MainWindow : Window
 
         _pages = [PageWelcome, PageLocation, PageOptions, PageInstalling, PageFinished];
         _pageTransforms = [TxPage0, TxPage1, TxPage2, TxPage3, TxPage4];
-        _detectedBrowsers = BrowserDetector.DetectInstalledBrowsers();
-        ChkBrowserExt.Visibility = _detectedBrowsers.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        ChkBrowserExt.IsChecked = _detectedBrowsers.Count > 0;
 
         // Populate all 11 supported languages into the ComboBox
         CmbLanguage.ItemsSource = SetupLocalization.Languages;
@@ -102,7 +98,7 @@ public partial class MainWindow : Window
     private void ApplyLocalization()
     {
         var s = _str;
-        Title = $"{s.WindowTitle} v1.0.4";
+        Title = $"{s.WindowTitle} v1.0.4.1";
         TxtTitleBar.Text = s.WindowTitle;
         PageHost.FlowDirection = _lang.IsRtl ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
 
@@ -123,9 +119,6 @@ public partial class MainWindow : Window
         TxtOptStartupDesc.Text = s.TaskStartupSub;
         TxtOptDesktopTitle.Text = s.TaskDesktop;
         TxtOptDesktopDesc.Text = s.TaskDesktopSub;
-        TxtOptBrowserExtTitle.Text = s.TaskBrowserExt;
-        string browserList = string.Join(", ", _detectedBrowsers.Select(b => b.Name));
-        TxtOptBrowserExtDesc.Text = string.Format(CultureInfo.CurrentCulture, s.TaskBrowserExtSubFmt, browserList);
         TxtSummaryPrefix.Text = s.SummaryDirLabel;
         TxtSummaryPath.Text = TxtInstallDir.Text.Trim();
 
@@ -449,7 +442,6 @@ public partial class MainWindow : Window
                     {
                         < 12 => _str.PhaseInstalling,
                         < 28 => _str.PhaseEngines,
-                        < 42 => _str.PhaseBrowser,
                         _ => _str.PhaseFinalizing
                     };
                     Dispatcher.Invoke(() => SetInstallProgress(current, status));
@@ -463,12 +455,6 @@ public partial class MainWindow : Window
             if (proc.ExitCode != 0)
             {
                 throw new InvalidOperationException(string.Format(_str.InstallExitFailFmt, proc.ExitCode));
-            }
-
-            if (ChkBrowserExt.IsChecked == true && _detectedBrowsers.Count > 0)
-            {
-                SetInstallProgress(96, _str.PhaseBrowser);
-                await BrowserDetector.RunExtensionSetupCmdAsync(installDir, _detectedBrowsers);
             }
 
             SetInstallProgress(100, _str.PhaseDone);

@@ -66,7 +66,6 @@ public class SegmentedDownloader : IDisposable
     private readonly object _stateLock = new();
     private string MetadataPath => RecoveryFilePath ?? DestinationPath + ".idmlite.meta";
     private SafeFileHandle? _checkpointHandle;
-    private long _lastCheckpointTicks;
     private readonly AdaptiveTransferEngine _transferEngine = new();
 
     public SegmentedDownloader(
@@ -129,11 +128,10 @@ public class SegmentedDownloader : IDisposable
 
     /// <summary>True when the URL came straight from a browser download trigger and must not be re-resolved.</summary>
     public bool SkipResolver { get; set; }
-    public bool AllowVideoRanges { get; set; }
+    public bool AllowVideoRanges { get; set; } = true;
 
     /// <summary>
     /// Checks if this download is a video stream or file based on extension, destination path or URL.
-    /// Video downloads bypass multi-threaded chunking to avoid container corruption, CDN rate-limiting, and 403 errors.
     /// </summary>
     public bool IsVideoDownload()
     {
@@ -180,7 +178,7 @@ public class SegmentedDownloader : IDisposable
     {
         if ((IsVideoDownload() && !AllowVideoRanges) || IsDynamicTakeoutStream() || IsGitHubSourceArchiveStream()) return true;
 
-        if (TotalBytes > 0 && TotalBytes < 64 * 1024 && ConnectionCount > 1)
+        if (TotalBytes > 0 && TotalBytes < 64 * 1024)
         {
             return true;
         }
@@ -777,6 +775,38 @@ public class SegmentedDownloader : IDisposable
         }
     }
 
+    private void CheckDestinationSpace(bool resume)
+    {
+        if (TotalBytes <= 0) return;
+        var drive = new DriveInfo(Path.GetPathRoot(Path.GetFullPath(DestinationPath))!);
+        if (drive.DriveType is not (DriveType.Fixed or DriveType.Removable)) return;
+        long needed = TotalBytes;
+        if (resume)
+        {
+            var file = new FileInfo(DestinationPath);
+            needed -= (file.Attributes & FileAttributes.SparseFile) != 0
+                ? Segments.Sum(s => s.DownloadedBytes) : file.Length;
+        }
+        long free = drive.AvailableFreeSpace;
+        if (needed > free)
+            throw new IOException(string.Format(IDMLite.Services.LocalizationManager.Instance.Get("Str_DiskSpace"),
+                drive.Name, needed / 1073741824d, free / 1073741824d),
+                unchecked((int)0x80070070));
+    }
+
+    private async Task CheckpointLoopAsync(CancellationToken ct)
+    {
+        try
+        {
+            while (true)
+            {
+                await Task.Delay(1000, ct).ConfigureAwait(false);
+                SaveMetadata();
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+    }
+
     public async Task StartAsync()
     {
         if (Status == DownloadStatus.Downloading) return;
@@ -798,8 +828,6 @@ public class SegmentedDownloader : IDisposable
                 throw new InvalidOperationException("YouTube doğrudan video akışı çözümlenemedi. YouTube video sayfaları doğrudan indirilemez; lütfen videoyu oynatırken tarayıcı eklentisindeki 'Bu Videoyu İndir' butonunu kullanarak doğrudan video akışını indirin.");
             }
 
-            SetStatus(DownloadStatus.Downloading);
-
             string? dir = Path.GetDirectoryName(DestinationPath);
             if (!string.IsNullOrEmpty(dir) && !Directory.Exists(dir))
             {
@@ -808,6 +836,8 @@ public class SegmentedDownloader : IDisposable
 
             // Load existing metadata if available
             bool canResume = LoadMetadata();
+            CheckDestinationSpace(canResume);
+            SetStatus(DownloadStatus.Downloading);
 
             if (!canResume)
             {
@@ -826,8 +856,7 @@ public class SegmentedDownloader : IDisposable
 
             if (isSingleStream)
             {
-                // Video, text (.txt, etc.) and small files (<64 KB): Use standard sequential single-stream
-                // to prevent CDN rate-limiting, compressed Content-Length range mismatches, and MP4 container corruption.
+                // Dynamic endpoints and tiny files use one request.
                 lock (_stateLock) InitializeSegments();
                 using (var fileStream = new FileStream(
                     DestinationPath,
@@ -847,7 +876,15 @@ public class SegmentedDownloader : IDisposable
                 {
                     await EnsureDirectStreamUrlResolvedAsync(ct).ConfigureAwait(false);
 
-                    // Ensure destination file exists and pre-allocate size for deterministic segmented writing
+                    // Older releases could checkpoint disjoint ranges in a full-length file.
+                    // Preserve these ranges in place, but never extend a new file in advance.
+                    long prefix = 0;
+                    foreach (var part in Segments.OrderBy(s => s.StartByte))
+                    {
+                        if (part.StartByte != prefix) break;
+                        prefix = part.CurrentByte;
+                    }
+                    bool legacy = Segments.Sum(s => s.DownloadedBytes) > prefix;
                     using (var fileStream = new FileStream(
                         DestinationPath,
                         FileMode.OpenOrCreate,
@@ -856,23 +893,32 @@ public class SegmentedDownloader : IDisposable
                         64 * 1024,
                         FileOptions.Asynchronous))
                     {
-                        fileStream.SetLength(TotalBytes);
+                        if (!legacy && fileStream.Length > prefix) fileStream.SetLength(prefix);
                         SafeFileHandle safeHandle = fileStream.SafeFileHandle;
 
                         lock (_stateLock) _checkpointHandle = safeHandle;
+                        using var checkpointCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                        var checkpoints = CheckpointLoopAsync(checkpointCts.Token);
                         try
                         {
-                            await _transferEngine.TransferAsync(Segments, ConnectionCount,
-                                (segment, workerToken) => DownloadSegmentWorkerAsync(segment, safeHandle, workerToken), ct).ConfigureAwait(false);
+                            if (legacy || ConnectionCount == 1 || Segments.Count == 1)
+                                await _transferEngine.TransferAsync(Segments, ConnectionCount,
+                                    (segment, token) => DownloadSegmentWorkerAsync(segment, safeHandle, token), ct).ConfigureAwait(false);
+                            else
+                                await TransferOrderedAsync(safeHandle, prefix, ct).ConfigureAwait(false);
                             await fileStream.FlushAsync(CancellationToken.None).ConfigureAwait(false);
-                            fileStream.SetLength(TotalBytes);
                         }
                         finally
                         {
+                            checkpointCts.Cancel();
+                            await checkpoints.ConfigureAwait(false);
                             SaveMetadata();
                             lock (_stateLock) _checkpointHandle = null;
                         }
                     }
+
+                    if (new FileInfo(DestinationPath).Length != TotalBytes)
+                        throw new IOException("İndirilen dosya boyutu beklenen boyutla eşleşmiyor.");
 
                     // Verify all segments finished completely
                     foreach (var seg in Segments)
@@ -883,7 +929,7 @@ public class SegmentedDownloader : IDisposable
                         }
                     }
                 }
-                catch (Exception ex) when (ex is ServerDoesNotSupportRangeException or IOException && !ct.IsCancellationRequested)
+                catch (Exception ex) when (ex is ServerDoesNotSupportRangeException && !ct.IsCancellationRequested)
                 {
                     AppLogger.Warn("DOWNLOAD", $"Segmented transfer fell back to single-stream for '{Path.GetFileName(DestinationPath)}': {ex.Message}");
                     fallbackToSingleStream = true;
@@ -981,20 +1027,86 @@ public class SegmentedDownloader : IDisposable
     private void InitializeSegments()
     {
         Segments.Clear();
-        if (!SupportsRange || TotalBytes <= 0 || ConnectionCount <= 1 || IsSingleStreamPreferred())
+        if (!SupportsRange || TotalBytes < 64 * 1024)
         {
             Segments.Add(new DownloadSegment(0, 0, Math.Max(0, TotalBytes - 1)));
             return;
         }
 
-        Segments.AddRange(AdaptiveTransferEngine.Plan(TotalBytes, ConnectionCount));
+        Segments.AddRange(AdaptiveTransferEngine.Plan(TotalBytes, Math.Max(2, ConnectionCount)));
     }
 
-    private async Task DownloadSegmentWorkerAsync(DownloadSegment segment, SafeFileHandle handle, CancellationToken ct)
+    // Only publish contiguous bytes. Later ranges wait in bounded RAM, never in
+    // holes on disk. A checkpoint therefore describes only durable file data.
+    private async Task TransferOrderedAsync(SafeFileHandle handle, long offset, CancellationToken ct)
+    {
+        int count = Math.Min(Segments.Count, Math.Clamp(ConnectionCount, 1, 32));
+        int block = (int)Math.Min(1024 * 1024, (TotalBytes - 1) / count + 1);
+        var buffers = new byte[count][];
+        var active = new Queue<Task>();
+        var live = new DownloadSegment?[count];
+        lock (_stateLock) _liveRanges = live;
+        using var stop = CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task tail = Task.CompletedTask;
+        int slot = 0;
+        try
+        {
+            while (offset < TotalBytes)
+            {
+                ct.ThrowIfCancellationRequested();
+                // Refill each freed slot immediately, without a barrier between batches.
+                if (active.Count == count) await active.Dequeue().ConfigureAwait(false);
+                int length = (int)Math.Min(block, TotalBytes - offset);
+                var part = new DownloadSegment(slot, offset, offset + length - 1);
+                lock (_stateLock) live[slot] = part;
+                tail = FetchAsync(part, buffers[slot] ??= new byte[block], tail);
+                active.Enqueue(tail);
+                offset += length;
+                slot = (slot + 1) % count;
+            }
+            while (active.Count > 0) await active.Dequeue().ConfigureAwait(false);
+        }
+        finally
+        {
+            stop.Cancel();
+            // Drain every writer before checkpointing or falling back to one stream.
+            try { await Task.WhenAll(active).ConfigureAwait(false); } catch when (stop.IsCancellationRequested) { }
+            lock (_stateLock) _liveRanges = null;
+        }
+
+        async Task FetchAsync(DownloadSegment part, byte[] pending, Task previous)
+        {
+            int written = 0;
+            async ValueTask CommitAsync(int received)
+            {
+                if (!previous.IsCompletedSuccessfully || received == written) return;
+                await RandomAccess.WriteAsync(handle, pending.AsMemory(written, received - written),
+                    part.StartByte + written, stop.Token).ConfigureAwait(false);
+                written = received;
+                AdvancePrefix(part.StartByte + written);
+            }
+            await DownloadSegmentWorkerAsync(part, handle, stop.Token, pending, CommitAsync).ConfigureAwait(false);
+            await previous.ConfigureAwait(false);
+            await CommitAsync(checked((int)part.DownloadedBytes)).ConfigureAwait(false);
+        }
+    }
+
+    private void AdvancePrefix(long end)
+    {
+        foreach (var part in Segments)
+        {
+            if (part.StartByte >= end || part.IsCompleted) continue;
+            part.CurrentByte = Math.Min(end, part.EndByte + 1);
+            part.IsCompleted = part.CurrentByte > part.EndByte;
+        }
+    }
+
+    private async Task DownloadSegmentWorkerAsync(DownloadSegment segment, SafeFileHandle handle, CancellationToken ct,
+        byte[]? pending = null, Func<int, ValueTask>? commit = null)
     {
         byte[] buffer = new byte[64 * 1024];
         int retryCount = 0;
-        const int maxRetries = 10;
+        const int maxRetries = 4;
 
         while (!segment.IsCompleted && segment.CurrentByte <= segment.EndByte)
         {
@@ -1057,7 +1169,7 @@ public class SegmentedDownloader : IDisposable
 
                     int toRead = (int)Math.Min(buffer.Length, remaining);
                     using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    readCts.CancelAfter(TimeSpan.FromSeconds(35));
+                    readCts.CancelAfter(TimeSpan.FromSeconds(8));
                     int bytesRead = await stream.ReadAsync(buffer.AsMemory(0, toRead), readCts.Token).ConfigureAwait(false);
                     if (bytesRead <= 0)
                     {
@@ -1065,7 +1177,7 @@ public class SegmentedDownloader : IDisposable
                         break;
                     }
 
-                    if (segment.Index == 0 && segment.CurrentByte == segment.StartByte && IsVideoDownload() && bytesRead >= 4)
+                    if (segment.CurrentByte == 0 && IsVideoDownload() && bytesRead >= 4)
                     {
                         bool isJpeg = buffer[0] == 0xFF && buffer[1] == 0xD8 && buffer[2] == 0xFF;
                         bool isPng = buffer[0] == 0x89 && buffer[1] == 0x50 && buffer[2] == 0x4E && buffer[3] == 0x47;
@@ -1077,9 +1189,16 @@ public class SegmentedDownloader : IDisposable
 
                     await SpeedLimiter.ThrottleAsync(bytesRead, ct).ConfigureAwait(false);
 
-                    await RandomAccess.WriteAsync(handle, buffer.AsMemory(0, bytesRead), segment.CurrentByte, ct).ConfigureAwait(false);
+                    if (pending == null)
+                        await RandomAccess.WriteAsync(handle, buffer.AsMemory(0, bytesRead), segment.CurrentByte, ct).ConfigureAwait(false);
+                    else
+                        Buffer.BlockCopy(buffer, 0, pending, checked((int)segment.DownloadedBytes), bytesRead);
 
+                    if (commit != null)
+                        await commit(checked((int)segment.DownloadedBytes + bytesRead)).ConfigureAwait(false);
                     segment.CurrentByte += bytesRead;
+                    if (pending != null) Interlocked.Add(ref _slotBytes[segment.Index], bytesRead);
+                    Interlocked.Add(ref _receivedBytes, bytesRead);
                     bytesSinceReport += bytesRead;
 
                     long now = Stopwatch.GetTimestamp();
@@ -1123,12 +1242,13 @@ public class SegmentedDownloader : IDisposable
             }
             catch (Exception ex)
             {
-                // If segment 0 or any other segment gets a 302, 403, 416 or redirect error at byte 0, immediately trigger fallback without 10 retries
-                if (segment.DownloadedBytes == 0 && (ex is HttpRequestException || ex.Message.Contains("302") || ex.Message.Contains("403") || ex.Message.Contains("416")))
+                // Only explicit range rejection warrants discarding the range plan.
+                if (ex is HttpRequestException { StatusCode: HttpStatusCode.Forbidden or HttpStatusCode.RequestedRangeNotSatisfiable })
                 {
                     throw new ServerDoesNotSupportRangeException($"Sunucu parçalı isteğe izin vermedi: {ex.Message}");
                 }
 
+                if (ex is IOException { HResult: unchecked((int)0x80070070) or unchecked((int)0x80070027) }) throw;
                 retryCount++;
                 if (retryCount > maxRetries) throw;
                 await Task.Delay(500 * retryCount, ct).ConfigureAwait(false);
@@ -1180,12 +1300,14 @@ public class SegmentedDownloader : IDisposable
             if (!isCompressedEncoding && res.Content.Headers.ContentLength.HasValue && res.Content.Headers.ContentLength.Value > 0)
             {
                 TotalBytes = res.Content.Headers.ContentLength.Value;
-                if (Segments.Count > 0)
-                {
-                    Segments[0].EndByte = TotalBytes - 1;
-                }
+                lock (_stateLock) InitializeSegments();
             }
 
+            if (isCompressedEncoding)
+            {
+                TotalBytes = 0;
+                lock (_stateLock) InitializeSegments();
+            }
             using var rawNetStream = await res.Content.ReadAsStreamAsync(ct).ConfigureAwait(false);
             Stream netStream = rawNetStream;
             if (res.Content.Headers.ContentEncoding.Any(e => string.Equals(e, "gzip", StringComparison.OrdinalIgnoreCase)))
@@ -1215,7 +1337,7 @@ public class SegmentedDownloader : IDisposable
                 while (true)
                 {
                     using var readCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                    readCts.CancelAfter(TimeSpan.FromSeconds(35));
+                    readCts.CancelAfter(TimeSpan.FromSeconds(15));
                     bytesRead = await netStream.ReadAsync(buffer.AsMemory(0, buffer.Length), readCts.Token).ConfigureAwait(false);
                     if (bytesRead <= 0) break;
 
@@ -1248,10 +1370,12 @@ public class SegmentedDownloader : IDisposable
                     await fileStream.WriteAsync(buffer.AsMemory(0, bytesRead), ct).ConfigureAwait(false);
 
                     bytesSinceSpeedReport += bytesRead;
-                    if (Segments.Count > 0)
+                    Interlocked.Add(ref _receivedBytes, bytesRead);
+                    if (isCompressedEncoding || TotalBytes <= 0)
                     {
-                        Segments[0].CurrentByte += bytesRead;
+                        Segments[0].CurrentByte = fileStream.Position;
                     }
+                    else AdvancePrefix(fileStream.Position);
 
                     long now = Stopwatch.GetTimestamp();
                     double elapsedSpeedSec = (double)(now - lastSpeedTicks) / Stopwatch.Frequency;
@@ -1259,7 +1383,8 @@ public class SegmentedDownloader : IDisposable
                     {
                         if (Segments.Count > 0)
                         {
-                            Segments[0].CurrentSpeedBytesPerSec = bytesSinceSpeedReport / elapsedSpeedSec;
+                            var current = Segments.FirstOrDefault(s => !s.IsCompleted);
+                            if (current != null) current.CurrentSpeedBytesPerSec = bytesSinceSpeedReport / elapsedSpeedSec;
                         }
                         bytesSinceSpeedReport = 0;
                         lastSpeedTicks = now;
@@ -1271,10 +1396,10 @@ public class SegmentedDownloader : IDisposable
                 fileStream.Position != expectedLength)
                 throw new IOException($"İndirme eksik: {fileStream.Position}/{expectedLength} bayt.");
 
-            if (Segments.Count > 0)
+            foreach (var segment in Segments)
             {
-                Segments[0].IsCompleted = true;
-                Segments[0].CurrentSpeedBytesPerSec = 0;
+                segment.IsCompleted = true;
+                segment.CurrentSpeedBytesPerSec = 0;
             }
 
             TotalBytes = fileStream.Position;
@@ -1282,9 +1407,14 @@ public class SegmentedDownloader : IDisposable
         }
     }
 
+    private long _receivedBytes;
+    private DownloadSegment?[]? _liveRanges;
+    private readonly long[] _slotBytes = new long[32];
+
     private async Task RunProgressReporterAsync(CancellationToken ct)
     {
-        long lastDownloaded = 0;
+        long lastDownloaded = Interlocked.Read(ref _receivedBytes);
+        var lastSlotBytes = (long[])_slotBytes.Clone();
         long lastTicks = Stopwatch.GetTimestamp();
 
         while (!ct.IsCancellationRequested)
@@ -1308,8 +1438,10 @@ public class SegmentedDownloader : IDisposable
 
             long now = Stopwatch.GetTimestamp();
             double elapsed = (double)(now - lastTicks) / Stopwatch.Frequency;
-            double speed = elapsed > 0 ? (currentDownloaded - lastDownloaded) / elapsed : 0;
-            lastDownloaded = currentDownloaded;
+            // Include bytes arriving out of order, but checkpoint only the written prefix.
+            long received = Interlocked.Read(ref _receivedBytes);
+            double speed = elapsed > 0 ? (received - lastDownloaded) / elapsed : 0;
+            lastDownloaded = received;
             lastTicks = now;
 
             double percent = TotalBytes > 0 ? (double)currentDownloaded / TotalBytes * 100.0 : 0.0;
@@ -1320,7 +1452,20 @@ public class SegmentedDownloader : IDisposable
             }
 
             List<DownloadSegment> snapshot;
-            lock (_stateLock) snapshot = Segments.ToList();
+            lock (_stateLock)
+            {
+                // The UI shows real in-flight ranges. Recovery uses only committed Segments.
+                snapshot = _liveRanges?.OfType<DownloadSegment>().ToList() ?? Segments.ToList();
+                if (_liveRanges != null && elapsed > 0)
+                {
+                    foreach (var part in snapshot)
+                    {
+                        long bytes = Interlocked.Read(ref _slotBytes[part.Index]);
+                        part.CurrentSpeedBytesPerSec = (bytes - lastSlotBytes[part.Index]) / elapsed;
+                        lastSlotBytes[part.Index] = bytes;
+                    }
+                }
+            }
             if (snapshot.Count == 1)
             {
                 snapshot[0].CurrentSpeedBytesPerSec = Math.Max(0, speed);
@@ -1348,10 +1493,6 @@ public class SegmentedDownloader : IDisposable
                 Segments = snapshot
             });
 
-            // Checkpoint at most once per second; network progress remains frequent.
-            if (Stopwatch.GetTimestamp() - _lastCheckpointTicks >= Stopwatch.Frequency) {
-                SaveMetadata(); _lastCheckpointTicks = Stopwatch.GetTimestamp();
-            }
         }
     }
 
@@ -1448,7 +1589,8 @@ public class SegmentedDownloader : IDisposable
             string cookieHeader = CookiesFor(currentUri);
 
             HttpResponseMessage res = null!;
-            const int maxTransientAttempts = 2;
+            // Range workers already retry from their last byte. Avoid stacked retry loops.
+            int maxTransientAttempts = range == null ? 2 : 1;
             for (int attempt = 1; attempt <= maxTransientAttempts; attempt++)
             {
                 using var attemptReq = new HttpRequestMessage(currentMethod, currentUrl);
@@ -1467,7 +1609,7 @@ public class SegmentedDownloader : IDisposable
                 }
 
                 using var headerDeadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
-                headerDeadline.CancelAfter(TimeSpan.FromSeconds(30));
+                headerDeadline.CancelAfter(TimeSpan.FromSeconds(range == null ? 20 : 10));
                 try
                 {
                     res = await RustEngine.SendAsync(attemptReq, headerDeadline.Token).ConfigureAwait(false);
@@ -1563,30 +1705,29 @@ public class SegmentedDownloader : IDisposable
     {
         try
         {
-            lock (_stateLock)
+            // The periodic writer is joined before final save and handle disposal.
+            // Never hold the progress lock across a blocking disk flush.
+            var meta = new DownloadMetadata
             {
-                var meta = new DownloadMetadata
-                {
-                    Url = Url,
-                    DestinationPath = Path.GetFullPath(DestinationPath),
-                    TotalBytes = TotalBytes,
-                    ETag = ETag,
-                    LastModified = LastModified,
-                    SupportsRange = SupportsRange,
-                    Segments = Segments.Select(s => {
-                        long current = s.CurrentByte;
-                        return new DownloadSegment(s.Index, s.StartByte, s.EndByte) { CurrentByte = current, IsCompleted = current > s.EndByte };
-                    }).ToList()
-                };
-                if (meta.Segments.Any(s => s.DownloadedBytes > 0))
-                {
-                    if (_checkpointHandle == null || _checkpointHandle.IsClosed) return;
-                    RandomAccess.FlushToDisk(_checkpointHandle);
-                }
-                if (RecoveryFilePath != null) { RecoveryStore.SaveHttp(RecoveryFilePath, meta); return; }
-                string json = JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true });
-                RecoveryStore.AtomicWrite(MetadataPath, System.Text.Encoding.UTF8.GetBytes(json));
+                Url = Url,
+                DestinationPath = Path.GetFullPath(DestinationPath),
+                TotalBytes = TotalBytes,
+                ETag = ETag,
+                LastModified = LastModified,
+                SupportsRange = SupportsRange,
+                Segments = Segments.Select(s => {
+                    long current = s.CurrentByte;
+                    return new DownloadSegment(s.Index, s.StartByte, s.EndByte) { CurrentByte = current, IsCompleted = current > s.EndByte };
+                }).ToList()
+            };
+            if (meta.Segments.Any(s => s.DownloadedBytes > 0))
+            {
+                if (_checkpointHandle == null || _checkpointHandle.IsClosed) return;
+                RandomAccess.FlushToDisk(_checkpointHandle);
             }
+            if (RecoveryFilePath != null) { RecoveryStore.SaveHttp(RecoveryFilePath, meta); return; }
+            string json = JsonSerializer.Serialize(meta, new JsonSerializerOptions { WriteIndented = true });
+            RecoveryStore.AtomicWrite(MetadataPath, System.Text.Encoding.UTF8.GetBytes(json));
         }
         catch { }
     }
@@ -1601,7 +1742,7 @@ public class SegmentedDownloader : IDisposable
             var meta = RecoveryFilePath != null ? RecoveryStore.Load(RecoveryFilePath)?.Http
                 : File.Exists(MetadataPath) ? JsonSerializer.Deserialize<DownloadMetadata>(File.ReadAllText(MetadataPath)) : null;
             if (meta == null || meta.Url != Url || meta.TotalBytes != TotalBytes || !SupportsRange ||
-                new FileInfo(DestinationPath).Length != TotalBytes ||
+                new FileInfo(DestinationPath).Length > TotalBytes ||
                 (meta.DestinationPath != null && !Path.GetFullPath(DestinationPath).Equals(meta.DestinationPath, StringComparison.OrdinalIgnoreCase)))
                 return false;
             bool sameIdentity = !string.IsNullOrEmpty(ETag) && !ETag.StartsWith("W/", StringComparison.OrdinalIgnoreCase)
@@ -1612,10 +1753,12 @@ public class SegmentedDownloader : IDisposable
             if (meta.Segments == null || meta.Segments.Count == 0 || meta.Segments.Sum(s => s.DownloadedBytes) <= 0 || IsSingleStreamPreferred())
                 return false;
 
+            long length = new FileInfo(DestinationPath).Length;
             long next = 0;
             foreach (var part in meta.Segments.OrderBy(s => s.StartByte)) {
                 if (part.StartByte != next || part.EndByte < part.StartByte || part.EndByte >= TotalBytes ||
                     part.CurrentByte < part.StartByte || part.CurrentByte > part.EndByte + 1) return false;
+                if (part.CurrentByte > part.StartByte && part.CurrentByte > length) return false;
                 next = part.EndByte + 1;
                 part.IsCompleted = part.CurrentByte == next;
             }

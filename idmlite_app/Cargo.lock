@@ -597,7 +597,7 @@ dependencies = [
 
 [[package]]
 name = "idmlite_app"
-version = "1.0.4"
+version = "1.0.4+1"
 dependencies = [
  "anyhow",
  "bytes",

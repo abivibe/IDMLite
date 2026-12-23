@@ -7,6 +7,12 @@ using IDMLite.Core.Resolvers;
 using IDMLite.Core.Services;
 
 int passed = 0;
+Check(GitHubUpdateService.TryParseVersion("v1.0.4.1", out var revision) &&
+    revision.ToString() == "1.0.4.1" &&
+    GitHubUpdateService.IsNewerVersion(revision, new Version(1, 0, 4)) &&
+    !GitHubUpdateService.IsNewerVersion(revision, revision) &&
+    GitHubUpdateService.GetCurrentAppVersion(typeof(GitHubUpdateService).Assembly) == revision,
+    "Four-part patch version is preserved and only upgrades earlier releases");
 void Check(bool condition, string name) { if (!condition) throw new Exception("FAIL: " + name); Console.WriteLine("PASS: " + name); passed++; }
 async Task Until(Func<bool> condition) { using var timeout = new CancellationTokenSource(15000); while (!condition()) await Task.Delay(20, timeout.Token); }
 string folder = Path.Combine(Path.GetTempPath(), "IDMLite-regression-" + Guid.NewGuid().ToString("N"));

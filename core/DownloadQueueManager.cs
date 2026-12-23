@@ -12,6 +12,8 @@ public class DownloadQueueManager : IDisposable
     private readonly SettingsManager _settingsManager;
     public SettingsManager Settings => _settingsManager;
     private readonly SpeedLimiter _sharedSpeedLimiter;
+    private readonly SpeedLimiter _automaticBudget = new();
+    private readonly BandwidthBudget _bandwidth = new();
     private readonly object _lock = new();
     private readonly HashSet<Guid> _running = new();
     private readonly HashSet<Guid> _pauseRequested = new();
@@ -38,7 +40,7 @@ public class DownloadQueueManager : IDisposable
     {
         _settingsManager = settingsManager;
         long limit = _settingsManager.Current.SpeedLimitEnabled ? _settingsManager.Current.SpeedLimitBytesPerSec : 0;
-        _sharedSpeedLimiter = new SpeedLimiter(limit);
+        _sharedSpeedLimiter = new SpeedLimiter(limit) { Parent = _automaticBudget };
 
         LoadQueue();
         SaveQueue();
@@ -225,12 +227,13 @@ public class DownloadQueueManager : IDisposable
                 int maxConcurrent = _settingsManager.Current.MaxConcurrentDownloads;
                 List<DownloadTask> queuedToStart = new();
 
+                int activeCount;
                 lock (_lock)
                 {
                     foreach (var retry in Tasks.Where(t => t.Status == DownloadStatus.Error && t.ResumeOnRestart &&
                         _settingsManager.Current.ResumeInterruptedDownloads && t.RetryAfterUtc <= DateTime.UtcNow))
                         retry.Status = DownloadStatus.Queued;
-                    int activeCount = _running.Count;
+                    activeCount = _running.Count;
                     int slotsAvailable = Math.Max(0, maxConcurrent - activeCount);
 
                     if (slotsAvailable > 0)
@@ -259,6 +262,9 @@ public class DownloadQueueManager : IDisposable
                 {
                     totalSpeed = Tasks.Where(t => t.Status == DownloadStatus.Downloading).Sum(t => t.SpeedBytesPerSec);
                 }
+                // Sample the aggregate after throttling, never each connection separately.
+                _automaticBudget.MaxBytesPerSecond = _bandwidth.Sample(
+                    _sharedSpeedLimiter.Transferred, Environment.TickCount64 / 1000d, activeCount > 0 && _sharedSpeedLimiter.MaxBytesPerSecond == 0);
                 TotalSpeedChanged?.Invoke(this, totalSpeed);
 
                 await _schedulerTrigger.WaitAsync(1000, _lifetime.Token).ConfigureAwait(false);
@@ -519,7 +525,9 @@ public class DownloadQueueManager : IDisposable
             }
             else
             {
-                task.ConnectionCount = Math.Min(task.ConnectionCount, _settingsManager.Current.MaxConnectionsPerDownload);
+                // Reset stale single-connection values saved by older video downloads.
+                int available = Math.Clamp(_settingsManager.Current.MaxConnectionsPerDownload, 1, 32);
+                task.ConnectionCount = task.ConnectionCount <= 1 ? available : Math.Min(task.ConnectionCount, available);
                 var downloader = new SegmentedDownloader(
                     task.Url,
                     task.WorkingPath,
@@ -537,13 +545,6 @@ public class DownloadQueueManager : IDisposable
                 };
                 if (task.ResolveArchiveDestination)
                     downloader.ResolveDestinationAfterProbe = name => ResolveArchiveDestination(task, name);
-
-                if (task.Category == DownloadCategory.Video || downloader.IsVideoDownload() || downloader.IsSingleStreamPreferred())
-                {
-                    task.ConnectionCount = 1;
-                    downloader.ConnectionCount = 1;
-                    downloader.SupportsRange = false;
-                }
 
                 task.Downloader = downloader;
 

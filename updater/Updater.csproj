@@ -9,7 +9,7 @@
     <RootNamespace>IDMLite.Updater</RootNamespace>
     <AssemblyName>Updater</AssemblyName>
     <ApplicationIcon>..\ui\app_icon.ico</ApplicationIcon>
-    <Version>1.0.4</Version>
+    <Version>1.0.4.1</Version>
   </PropertyGroup>
 
   <ItemGroup>

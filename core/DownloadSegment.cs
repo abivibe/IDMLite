@@ -97,7 +97,13 @@ public class DownloadSegment : INotifyPropertyChanged
     public string DownloadedMegabytesFormatted => $"{(DownloadedBytes / (1024.0 * 1024.0)):0.00} MB";
 
     [JsonIgnore]
-    public string SpeedMegabytesFormatted => $"{(CurrentSpeedBytesPerSec / (1024.0 * 1024.0)):0.00} MB/s";
+    public string SpeedMegabytesFormatted => FormatSpeed(CurrentSpeedBytesPerSec);
+
+    public static string FormatSpeed(double bytesPerSecond)
+    {
+        double mb = Math.Max(0, bytesPerSecond) / (1024 * 1024);
+        return mb is > 0 and < 0.01 ? $"{mb:0.00####} MB/s" : $"{mb:0.00} MB/s";
+    }
 
     [JsonIgnore]
     public double ProgressPercentage

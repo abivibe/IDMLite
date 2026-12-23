@@ -8,6 +8,8 @@ public class SpeedLimiter
     private long _maxBytesPerSecond;
     private double _availableTokens;
     private long _lastTicks;
+    private long _transferred;
+    internal long Transferred => Interlocked.Read(ref _transferred);
     private TaskCompletionSource _limitChanged = new(TaskCreationOptions.RunContinuationsAsynchronously);
     public SpeedLimiter? Parent { get; init; }
     public long EffectiveLimit
@@ -68,5 +70,6 @@ public class SpeedLimiter
             catch (TimeoutException) { }
         }
         if (Parent != null) await Parent.ThrottleAsync(byteCount, cancellationToken).ConfigureAwait(false);
+        Interlocked.Add(ref _transferred, byteCount);
     }
 }

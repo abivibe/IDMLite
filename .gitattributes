@@ -1,0 +1,4 @@
+# Count native and WebAssembly sources, including the Rust worker in src/bin.
+idmlite_app/**/*.rs linguist-language=Rust linguist-detectable=true linguist-vendored=false
+# The extension ships this generated wrapper for the compiled capture module.
+extension/capture.js linguist-generated=true -linguist-detectable

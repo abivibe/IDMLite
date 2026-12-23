@@ -14,12 +14,15 @@ document.addEventListener("DOMContentLoaded", () => {
 
   function checkStatus() {
     chrome.runtime.sendMessage({ action: "checkStatus" }, (res) => {
-      if (res && res.online) {
+      const online = !chrome.runtime.lastError && res?.online === true;
+      // Poll only for the lifetime of this popup. Never overlap status requests.
+      setTimeout(checkStatus, online ? 5000 : 1500);
+      if (online) {
         statusBadge.className = "status-badge online";
         statusText.textContent = `IDMLite Bağlı (${res.activeCount || 0} aktif)`;
       } else {
         statusBadge.className = "status-badge offline";
-        statusText.textContent = "IDMLite Kapalı";
+        statusText.textContent = "Bağlantı bekleniyor…";
       }
     });
   }
