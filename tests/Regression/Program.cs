@@ -7,9 +7,9 @@ using IDMLite.Core.Resolvers;
 using IDMLite.Core.Services;
 
 int passed = 0;
-Check(GitHubUpdateService.TryParseVersion("v1.0.4.1", out var revision) &&
-    revision.ToString() == "1.0.4.1" &&
-    GitHubUpdateService.IsNewerVersion(revision, new Version(1, 0, 4)) &&
+Check(GitHubUpdateService.TryParseVersion("v1.0.4.3", out var revision) &&
+    revision.ToString() == "1.0.4.3" &&
+    GitHubUpdateService.IsNewerVersion(revision, new Version(1, 0, 4, 2)) &&
     !GitHubUpdateService.IsNewerVersion(revision, revision) &&
     GitHubUpdateService.GetCurrentAppVersion(typeof(GitHubUpdateService).Assembly) == revision,
     "Four-part patch version is preserved and only upgrades earlier releases");
@@ -18,6 +18,19 @@ async Task Until(Func<bool> condition) { using var timeout = new CancellationTok
 string folder = Path.Combine(Path.GetTempPath(), "IDMLite-regression-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(folder);
 Environment.SetEnvironmentVariable("IDMLITE_DATA_DIR", folder);
+var notice = new UpgradeNotice(folder, folder, revision);
+var marker = Path.Combine(folder, "upgrade-version.txt");
+Check(!notice.Pending(), "Fresh installation has no update modal");
+File.WriteAllText(marker, $"{revision} {revision}");
+Check(!notice.Pending(), "Reinstall does not count as upgrade");
+File.WriteAllText(marker, $"1.0.4.2 {revision}");
+Check(notice.Pending(), "Earlier version activates release notes");
+notice.Remember(new GitHubReleaseUpdateInfo { TagName = "v2.0.0", ReleaseNotes = "wrong" });
+Check(notice.Cached() == null, "Ignore mismatched release notes");
+notice.Remember(new GitHubReleaseUpdateInfo { TagName = $"v{revision}", ReleaseNotes = "## Notes" });
+Check(notice.Cached()?.Body == "## Notes", "Use exact release notes offline");
+notice.Acknowledge();
+Check(!notice.Pending() && notice.Cached() == null, "Dismissed release notes are not repeated");
 using var server = new FixtureServer();
 try
 {
@@ -42,9 +55,12 @@ try
     var psi = new ProcessStartInfo(); string cookieFile;
     using (var invocation = new YtDlpInvocation(psi, "https://www.youtube.com/watch?v=x", "SID=abc; name=value=1"))
     {
+        Check(psi.Environment["TEMP"] == psi.Environment["TMP"] && Directory.Exists(psi.Environment["TEMP"]), "Extractor has private temp directory");
+        File.WriteAllText(Path.Combine(psi.Environment["TEMP"]!, "_MEI-test"), "test");
         cookieFile = psi.ArgumentList[psi.ArgumentList.IndexOf("--cookies") + 1];
         Check(File.ReadAllText(cookieFile).Contains("www.youtube.com\tFALSE") && !psi.ArgumentList.Contains("--add-header"), "Scoped cookie jar instead of global Cookie header");
     }
+    Check(!Directory.Exists(psi.Environment["TEMP"]), "Extractor leftovers removed");
     Check(!File.Exists(cookieFile), "Temporary credentials removed");
     Check(psi.ArgumentList.Contains("--force-ipv4"), "YouTube metadata/download invocation selects IPv4 consistently");
     var generic = new ProcessStartInfo();

@@ -646,7 +646,7 @@ const IDMLITE_BROWSER_TRIGGER_HOSTS = /(^|\.)((drive|docs)\.google\.com|drive\.u
   function scanForVideos() {
     if (!isVideoBarEnabled) return;
     if (window === window.top && document.querySelector('video') &&
-        (lastPreviewPage !== window.location.href || Date.now() - lastPreviewAt > 30000)) {
+        (lastPreviewPage !== window.location.href || Date.now() - lastPreviewAt > 30 * 60 * 1000)) {
       lastPreviewPage = window.location.href; lastPreviewAt = Date.now();
       chrome.runtime.sendMessage({ action: 'warmPreview' }, () => { void chrome.runtime.lastError; });
     }

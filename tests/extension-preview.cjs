@@ -54,7 +54,8 @@ function fixture(session = {}) {
   check(f.calls.previews === 1, 'warm cache avoids another extractor request');
   const restored = fixture(f.session); await tick(); await restored.download();
   check(!!restored.calls.downloads[0].preview && restored.calls.previews === 0, 'session metadata survives MV3 worker restart');
-  f.clock.now += 151000; await f.warm(); check(f.calls.previews === 2, 'expired metadata is refreshed');
+  f.clock.now += 151000; await f.warm(); check(f.calls.previews === 1, 'old expiry no longer starts another extractor');
+  f.clock.now += 1650000; await f.warm(); check(f.calls.previews === 2, 'expired metadata is refreshed');
   f.listeners.cookies({}); await f.download();
   check(!f.calls.downloads.at(-1).preview, 'cookie changes invalidate cached account metadata');
   await f.context.warmMediaPreview(7, 'https://youtube.com.evil.test/watch?v=fixture');

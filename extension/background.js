@@ -82,7 +82,7 @@ const previewCache = new Map();
 const previewPending = new Map();
 const previewTabGenerations = new Map();
 let previewGeneration = 0;
-const PREVIEW_TTL = 150000;
+const PREVIEW_TTL = 30 * 60 * 1000;
 
 function previewPageUrl(raw) {
   try {

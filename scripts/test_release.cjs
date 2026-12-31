@@ -21,8 +21,8 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       await pause(250);
       try { const response = await fetch(endpoint, { signal: AbortSignal.timeout(1000) }); if (response.ok) { status = await response.json(); break; } } catch {}
     }
-    assert.equal(status?.appName, 'IDMLite'); assert.equal(status.version, '1.0.4.1');
-    console.log('PASS: published WPF app starts and serves IPC 1.0.4.1');
+    assert.equal(status?.appName, 'IDMLite'); assert.equal(status.version, '1.0.4.3');
+    console.log('PASS: published WPF app starts and serves IPC 1.0.4.3');
     async function nativeCall(action, payload = {}, nativeEnv = env) {
     const native = spawn(executable, ['chrome-extension://gdcnkipjepgidojhonbcfpgagchjcdci/'], { windowsHide: true, env: nativeEnv });
     const message = Buffer.from(JSON.stringify({ action, ...payload }));
@@ -84,7 +84,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
     const reply = await nativeCall('checkStatus');
     assert.equal(fs.statSync(settingsFile).mtimeMs, before);
     console.log('PASS: native status neither creates settings before first launch nor rewrites live settings');
-    assert.equal(reply.online, true); assert.equal(reply.version, '1.0.4.1');
+    assert.equal(reply.online, true); assert.equal(reply.version, '1.0.4.3');
     console.log('PASS: native host recognizes browser origin and returns valid framed JSON');
     const auth = await nativeCall('getAuth');
     assert.equal(auth.success, false); assert.equal(auth.token, undefined);
@@ -115,7 +115,7 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
       const warm = await nativeCall('preview', body); const warmMs = Date.now() - start;
       assert.equal(warm.success, true); assert.ok(warmMs < 1000, 'Warm metadata should not run extraction again');
       assert.equal(warm.preview.Cookies, null); assert.ok(warm.preview.Streams.every(stream => stream.Url === body.url));
-      fs.writeFileSync(path.resolve(__dirname, '../installer/verification/preview-live-1.0.4.1.json'), JSON.stringify({ coldMs, warmMs, warmSize: warm.preview.FileSize, noCredentialsInBrowserCache: true }, null, 2));
+      fs.writeFileSync(path.resolve(__dirname, '../installer/verification/preview-live-1.0.4.3.json'), JSON.stringify({ coldMs, warmMs, warmSize: warm.preview.FileSize, noCredentialsInBrowserCache: true }, null, 2));
       console.log(`PASS: published preview endpoint warms public YouTube metadata (${coldMs} ms cold, ${warmMs} ms warm)`);
     }
     if (process.argv.includes('--occupied-port')) {

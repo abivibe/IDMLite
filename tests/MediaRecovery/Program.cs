@@ -23,6 +23,9 @@ async Task<string> Run(string executable, params string[] arguments) {
 }
 string root = Path.Combine(Path.GetTempPath(), "IDMLite-media-recovery-" + Guid.NewGuid().ToString("N"));
 Directory.CreateDirectory(root);
+// The worker is deliberately terminated mid-extraction. Contain its abandoned
+// PyInstaller files in the test directory rather than the user's profile.
+Environment.SetEnvironmentVariable("IDMLITE_DATA_DIR", root);
 try {
     string ffmpeg = YtDlpHelper.FindFfmpegPath() ?? throw new Exception("Packaged FFmpeg unavailable");
     string source = Path.Combine(root, "source.mp4");

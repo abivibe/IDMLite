@@ -98,7 +98,7 @@ public partial class MainWindow : Window
     private void ApplyLocalization()
     {
         var s = _str;
-        Title = $"{s.WindowTitle} v1.0.4.1";
+        Title = $"{s.WindowTitle} v1.0.4.3";
         TxtTitleBar.Text = s.WindowTitle;
         PageHost.FlowDirection = _lang.IsRtl ? FlowDirection.RightToLeft : FlowDirection.LeftToRight;
 

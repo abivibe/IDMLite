@@ -51,6 +51,54 @@ internal static class Program
         TextBox Name(AddDownloadDialog dialog) => (TextBox)dialog.FindName("TxtFileName");
         try
         {
+            if (args.Contains("--notes-only"))
+            {
+                foreach (var theme in new[] { "Dark", "Light" })
+                {
+                    app.Resources.MergedDictionaries.Clear();
+                    app.Resources.MergedDictionaries.Add(new ResourceDictionary
+                    {
+                        Source = new Uri($"/IDMLite;component/Themes/{theme}Theme.xaml", UriKind.Relative)
+                    });
+                    LocalizationManager.Instance.SetLanguage(theme == "Light" ? "en" : "tr");
+                    var version = IDMLite.Core.Services.GitHubUpdateService.GetCurrentAppVersion(typeof(ReleaseNotesDialog).Assembly);
+                    var sample = new IDMLite.Core.Services.ReleaseSummary($"v{version}", "IDMLite", "## Yenilikler\n- **YouTube** önizlemesi\n- `node.exe`\n<script>text</script>");
+                    var notesDialog = new ReleaseNotesDialog(version, sample);
+                    var view = (FrameworkElement)notesDialog.Content;
+                    view.Measure(new Size(600, 500));
+                    view.Arrange(new Rect(0, 0, 600, 500));
+                    view.UpdateLayout();
+                    var notes = (StackPanel)notesDialog.FindName("Notes");
+                    Check(notesDialog.ReceivedNotes && notes.Children.Count == 4, theme + " notes layout");
+                    Check(((TextBlock)((DockPanel)notes.Children[1]).Children[1]).Inlines.OfType<System.Windows.Documents.Bold>().Any(), theme + " bold Markdown");
+                    Check(((TextBlock)notes.Children[3]).Inlines.OfType<System.Windows.Documents.Run>().Any(r => r.Text == "<script>text</script>"), theme + " HTML stays text");
+                    notesDialog.Close();
+                    var example = new IDMLite.Core.Services.ReleaseSummary($"v{version}", $"IDMLite v{version}",
+                        "## English\n- **Preview:** Display video information before downloading.\n## Türkçe\n- **Önizleme:** İndirmeden önce video bilgilerini görüntüle.");
+                    if (args.Contains("--live-notes"))
+                    {
+                        version = new Version(1, 0, 4, 1);
+                        example = IDMLite.Core.Services.GitHubUpdateService.GetInstalledNotesAsync(version, CancellationToken.None)
+                            .GetAwaiter().GetResult() ?? throw new Exception("Missing public GitHub release");
+                    }
+                    notesDialog = new ReleaseNotesDialog(version, example);
+                    view = (FrameworkElement)notesDialog.Content;
+                    view.Measure(new Size(600, 500));
+                    view.Arrange(new Rect(0, 0, 600, 500));
+                    view.UpdateLayout();
+                    notes = (StackPanel)notesDialog.FindName("Notes");
+                    Check(notes.Children.Count > 0 && (args.Contains("--live-notes") || notes.Children.Count == 1), theme + " localized notes");
+                    var image = new System.Windows.Media.Imaging.RenderTargetBitmap(600, 500, 96, 96, System.Windows.Media.PixelFormats.Pbgra32);
+                    image.Render(view);
+                    var encoder = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                    encoder.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(image));
+                    var outputDir = Directory.CreateDirectory(Path.Combine(Environment.CurrentDirectory, "installer", "verification"));
+                    using var output = File.Create(Path.Combine(outputDir.FullName, $"notes-{theme}.png"));
+                    encoder.Save(output);
+                    notesDialog.Close();
+                }
+                return 0;
+            }
             var archiveSettings = new SettingsManager(directory);
             string compressed = Path.Combine(directory, "Compressed");
             string custom = Path.Combine(directory, "Custom");

@@ -135,7 +135,12 @@ public class LinkResolverManager
 
         if (isYouTube && Services.RustEngineHelper.IsAvailable)
         {
-            tasks.Add(ProbeYouTubeViaRustAsync(url, raceCts.Token));
+            using var probe = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            if (Services.YtDlpHelper.IsAvailable) probe.CancelAfter(TimeSpan.FromSeconds(5));
+            var native = await ProbeYouTubeViaRustAsync(url, probe.Token).ConfigureAwait(false);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (native is { IsSuccess: true })
+                return NormalizeSocialResult(url, native);
         }
 
         if (isInstagram && _resolvers.OfType<InstagramResolver>().FirstOrDefault() is { } igResolver)
@@ -150,7 +155,7 @@ public class LinkResolverManager
 
         if (Services.YtDlpHelper.IsAvailable)
         {
-            tasks.Add(ResolveViaYtDlpAsync(url, cookies, raceCts.Token));
+            tasks.Add(ResolveViaYtDlpAsync(url, cookies, cancellationToken));
         }
 
         if (tasks.Count == 0) return null;

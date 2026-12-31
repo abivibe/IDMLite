@@ -173,6 +173,8 @@ async fn native_formats(id: &VideoId) -> Result<(String, Vec<Track>)> {
 async fn extract_formats(id: &VideoId, ffmpeg: &Path) -> Result<(String, Vec<Track>)> {
     let dir = ffmpeg.parent().context("tools")?;
     let mut args = tokio::process::Command::new(dir.join("yt-dlp.exe"));
+    let scratch = tempfile::Builder::new().prefix("IDMLite-yt-").tempdir()?;
+    args.env("TEMP", scratch.path()).env("TMP", scratch.path());
     args.args([
         "--ignore-config",
         "--no-plugin-dirs",

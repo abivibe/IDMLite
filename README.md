@@ -2,6 +2,14 @@
 
 IDMLite is an open-source desktop application that allows you to easily and quickly download videos, music, and files from the internet.
 
+## v1.0.4.3
+
+After an upgrade, the main window displays the installed version’s GitHub release notes once. Background launches defer the dialog until the window is shown.
+
+## v1.0.4.2
+
+YouTube previews try Rust first. The yt-dlp fallback runs in a dedicated temporary folder. The extension caches the page preview for 30 minutes.
+
 ## v1.0.4.1
 
 Parallel downloads resume stalled ranges and write only contiguous data to disk. Automatic speed control aims to leave about 10% of measured bandwidth available. The extension reconnects after desktop restarts. A startup guide replaces extension installation options.
@@ -58,6 +66,14 @@ Compare the installer SHA-256 with the checksum in the matching GitHub release.
 # IDMLite - Hızlı ve Kolay Dosya İndirme Yöneticisi
 
 IDMLite, internet üzerindeki video, müzik ve dosyaları bilgisayarınıza yüksek hızda ve kolayca indirmenizi sağlayan açık kaynaklı bir masaüstü uygulamasıdır.
+
+## v1.0.4.3
+
+Güncelleme sonrası ilk açılışta kurulan sürümün GitHub notları gösterilir. Uygulama arka planda başlarsa notlar ana pencere açılana kadar bekler.
+
+## v1.0.4.2
+
+YouTube önizlemelerinde önce Rust kullanılır. Gerektiğinde yt-dlp ayrı bir geçici klasörde çalışır. Eklenti aynı sayfanın önizlemesini 30 dakika saklar.
 
 ## v1.0.4.1
 

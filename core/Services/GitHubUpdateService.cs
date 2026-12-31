@@ -8,8 +8,8 @@ namespace IDMLite.Core.Services;
 
 public sealed class GitHubReleaseUpdateInfo
 {
-    public Version CurrentVersion { get; init; } = new(1, 0, 4, 1);
-    public Version LatestVersion { get; init; } = new(1, 0, 4, 1);
+    public Version CurrentVersion { get; init; } = new(1, 0, 4, 3);
+    public Version LatestVersion { get; init; } = new(1, 0, 4, 3);
     public string TagName { get; init; } = string.Empty;
     public string ReleaseName { get; init; } = string.Empty;
     public string ReleaseNotes { get; init; } = string.Empty;
@@ -32,7 +32,7 @@ public static class GitHubUpdateService
         {
             Timeout = TimeSpan.FromSeconds(15)
         };
-        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("IDMLite", "1.0.4.1"));
+        client.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("IDMLite", "1.0.4.3"));
         client.DefaultRequestHeaders.Accept.Add(new MediaTypeWithQualityHeaderValue("application/vnd.github+json"));
         return client;
     }
@@ -52,7 +52,7 @@ public static class GitHubUpdateService
             }
         }
         catch { }
-        return new Version(1, 0, 4, 1);
+        return new Version(1, 0, 4, 3);
     }
 
     public static bool TryParseVersion(string? raw, out Version version)
@@ -167,6 +167,23 @@ public static class GitHubUpdateService
         {
             return null;
         }
+    }
+
+    public static async Task<ReleaseSummary?> GetInstalledNotesAsync(Version installed, CancellationToken ct)
+    {
+        foreach (string tag in new[] { $"v{installed}", installed.ToString() })
+        {
+            var url = $"https://api.github.com/repos/abivibe/IDMLite/releases/tags/{tag}";
+            using var response = await Http.GetAsync(url, ct).ConfigureAwait(false);
+            if (response.StatusCode == System.Net.HttpStatusCode.NotFound) continue;
+            response.EnsureSuccessStatusCode();
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(ct).ConfigureAwait(false));
+            var root = doc.RootElement;
+            if (root.GetProperty("tag_name").GetString() != tag) continue;
+            return new ReleaseSummary(tag, root.GetProperty("name").GetString() ?? tag,
+                root.GetProperty("body").GetString() ?? "");
+        }
+        return null;
     }
 
     public static bool IsTrustedGitHubUrl(string? url)

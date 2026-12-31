@@ -208,6 +208,8 @@ public partial class MainWindow : Window
             _queueManager.PauseAll();
             foreach (var job in Torrents.Jobs) job.Pause();
 
+            new IDMLite.Core.Services.UpgradeNotice(AppContext.BaseDirectory, _settingsManager.StorageDirectory,
+                update.CurrentVersion).Remember(update);
             bool launched = IDMLite.Core.Services.GitHubUpdateService.LaunchStagedUpdater(
                 AppContext.BaseDirectory,
                 update,
@@ -1093,7 +1095,7 @@ public partial class MainWindow : Window
     private void MenuAbout_Click(object sender, RoutedEventArgs e)
     {
         MessageBox.Show(
-            "IDMLite v1.0.4.1\n\nAçık Kaynak Kodlu Çok Kanallı İndirme Yöneticisi\n\n• Multi-Thread Eşzamanlı Parça İndirme (Range Request)\n• HLS (.m3u8) Video İndirme Motoru\n• Manifest V3 Tarayıcı Video Yakalama Paneli\n• Native Messaging Host & Yerel REST IPC",
+            "IDMLite v1.0.4.3\n\nAçık Kaynak Kodlu Çok Kanallı İndirme Yöneticisi\n\n• Multi-Thread Eşzamanlı Parça İndirme (Range Request)\n• HLS (.m3u8) Video İndirme Motoru\n• Manifest V3 Tarayıcı Video Yakalama Paneli\n• Native Messaging Host & Yerel REST IPC",
             "Hakkında - IDMLite",
             MessageBoxButton.OK,
             MessageBoxImage.Information);

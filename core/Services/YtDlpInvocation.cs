@@ -10,6 +10,7 @@ public sealed class YtDlpInvocation : IDisposable
     public static string GetVideoSelector(string? url) => "bv*+ba/b";
 
     private string? _cookieFile;
+    private readonly string _workDir;
 
     public YtDlpInvocation(ProcessStartInfo process, string url, string? cookies)
     {
@@ -29,6 +30,12 @@ public sealed class YtDlpInvocation : IDisposable
         process.ArgumentList.Add("--js-runtimes");
         process.ArgumentList.Add(File.Exists(node) ? "node:" + node : "node");
 
+        var directory = Path.Combine(Environment.GetEnvironmentVariable("IDMLITE_DATA_DIR") ??
+            Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IDMLite"), "ExtractorTemp");
+        PrivateStorage.EnsureDirectory(directory);
+        _workDir = Directory.CreateDirectory(Path.Combine(directory, $"run-{Guid.NewGuid():N}")).FullName;
+        process.Environment["TEMP"] = process.Environment["TMP"] = _workDir;
+
         // A global Cookie header leaks login cookies to CDN/redirect hosts and
         // does not provide the cookie jar required by authenticated extractors.
         if (!string.IsNullOrWhiteSpace(cookies) && Uri.TryCreate(url, UriKind.Absolute, out var uri))
@@ -41,10 +48,7 @@ public sealed class YtDlpInvocation : IDisposable
                 if (equals <= 0 || part.Contains('\r') || part.Contains('\n') || part.Contains('\t')) continue;
                 lines.Add($"{host}\tFALSE\t/\tTRUE\t0\t{part[..equals].Trim()}\t{part[(equals + 1)..].Trim()}");
             }
-            var directory = Path.Combine(Environment.GetEnvironmentVariable("IDMLITE_DATA_DIR") ??
-                Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "IDMLite"), "ExtractorTemp");
-            PrivateStorage.EnsureDirectory(directory);
-            _cookieFile = Path.Combine(directory, $"idmlite-cookies-{Guid.NewGuid():N}.txt");
+            _cookieFile = Path.Combine(_workDir, "cookies.txt");
             File.WriteAllLines(_cookieFile, lines, new UTF8Encoding(false));
             process.ArgumentList.Add("--cookies");
             process.ArgumentList.Add(_cookieFile);
@@ -54,5 +58,8 @@ public sealed class YtDlpInvocation : IDisposable
     public void Dispose()
     {
         if (_cookieFile != null) { try { File.Delete(_cookieFile); } catch { } }
+        try { Directory.Delete(_workDir, recursive: true); }
+        catch (IOException) { }
+        catch (UnauthorizedAccessException) { }
     }
 }

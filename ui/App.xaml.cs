@@ -70,7 +70,7 @@ public partial class App : System.Windows.Application
 
         _settingsManager = new SettingsManager();
         IDMLite.Core.Services.AppLogger.Info("APP",
-            $"IDMLite starting | Version=1.0.4.1 | BaseDir='{AppContext.BaseDirectory}' | LogFile='{IDMLite.Core.Services.AppLogger.LogFilePath}' | Args='{string.Join(" ", e.Args)}'");
+            $"IDMLite starting | Version=1.0.4.3 | BaseDir='{AppContext.BaseDirectory}' | LogFile='{IDMLite.Core.Services.AppLogger.LogFilePath}' | Args='{string.Join(" ", e.Args)}'");
         string instanceKey = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(_settingsManager.StorageDirectory).ToUpperInvariant())))[..20];
         _instanceMutex = new System.Threading.Mutex(true, @"Local\IDMLite-" + instanceKey, out bool firstInstance);
@@ -114,7 +114,20 @@ public partial class App : System.Windows.Application
             _mainWindow.Activated -= FirstActivation;
             _mainWindow.Dispatcher.InvokeAsync(() =>
             {
-                if (_mainWindow.IsVisible) new ExtensionGuideDialog { Owner = _mainWindow }.ShowDialog();
+                if (!_mainWindow.IsVisible)
+                {
+                    _mainWindow.Activated += FirstActivation;
+                    return;
+                }
+                var version = Core.Services.GitHubUpdateService.GetCurrentAppVersion();
+                var notice = new Core.Services.UpgradeNotice(AppContext.BaseDirectory, _settingsManager.StorageDirectory, version);
+                if (notice.Pending())
+                {
+                    var dialog = new ReleaseNotesDialog(version, notice.Cached()) { Owner = _mainWindow };
+                    dialog.ShowDialog();
+                    if (dialog.ReceivedNotes) notice.Acknowledge();
+                }
+                else new ExtensionGuideDialog { Owner = _mainWindow }.ShowDialog();
             });
         }
         if (e.Args.Any(a => a.Equals("--minimized", StringComparison.OrdinalIgnoreCase)))

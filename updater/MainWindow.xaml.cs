@@ -87,7 +87,7 @@ public partial class MainWindow : Window
             {
                 LblStatus.Content = string.Format(loc.Get("Str_UpdaterDownloading", "Güncelleme indiriliyor... %{0}"), 64);
                 PrgHorizontal.Value = 64;
-                TxtVersionBadge.Text = "v1.0.4.1";
+                TxtVersionBadge.Text = "v1.0.4.3";
             }
             return;
         }
@@ -260,7 +260,7 @@ public partial class MainWindow : Window
         {
             Timeout = TimeSpan.FromMinutes(15)
         };
-        http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("IDMLite-Updater", "1.0.4.1"));
+        http.DefaultRequestHeaders.UserAgent.Add(new ProductInfoHeaderValue("IDMLite-Updater", "1.0.4.3"));
 
         using var resp = await http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
         resp.EnsureSuccessStatusCode();

@@ -3,7 +3,7 @@
 ; =====================================================================
 
 #define MyAppName "IDMLite"
-#define MyAppVersion "1.0.4.1"
+#define MyAppVersion "1.0.4.3"
 #define MyAppPublisher "IDMLite Project"
 #define MyAppURL "https://github.com/idmlite/idmlite"
 #define MyAppExeName "IDMLite.exe"
@@ -95,7 +95,7 @@ Name: "{sd}\Temp\IDMLite"; Flags: uninsneveruninstall
 Source: "dist_app\*"; Excludes: "IDMLite.crx"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
 
 ; Manual extension package
-Source: "dist_extension\IDMLite_Extension_v1.0.4.1.zip"; DestDir: "{app}\extension_dist"; Flags: ignoreversion
+Source: "dist_extension\IDMLite_Extension_v1.0.4.3.zip"; DestDir: "{app}\extension_dist"; Flags: ignoreversion
 
 [Icons]
 Name: "{group}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"
@@ -124,7 +124,12 @@ Root: HKCU; Subkey: "Software\Mozilla\NativeMessagingHosts\com.idmlite.nativehos
 [Run]
 Filename: "{app}\{#MyAppExeName}"; Description: "{cm:LaunchProgram,{#StringChange(MyAppName, '&', '&&')}}"; Flags: nowait postinstall skipifsilent
 
+[UninstallDelete]
+Type: files; Name: "{app}\upgrade-version.txt"
+
 [Code]
+var
+  PreviousVersion: String;
 function GetFileAttributesW(lpFileName: string): LongWord;
   external 'GetFileAttributesW@kernel32.dll stdcall';
 
@@ -133,6 +138,7 @@ var
   Attributes: LongWord;
 begin
   Result := '';
+  GetVersionNumbersString(ExpandConstant('{app}\IDMLite.exe'), PreviousVersion);
   Attributes := GetFileAttributesW(ExpandConstant('{sd}\Temp'));
   if (Attributes <> $FFFFFFFF) and ((Attributes and $400) <> 0) then
     Result := 'The recovery storage parent cannot be a junction or symbolic link.';
@@ -151,6 +157,8 @@ var
 begin
   if CurStep = ssPostInstall then
   begin
+    if (PreviousVersion <> '') and (PreviousVersion <> '{#MyAppVersion}') then
+      SaveStringToFile(ExpandConstant('{app}\upgrade-version.txt'), PreviousVersion + ' ' + '{#MyAppVersion}', False);
     // Users may create their own private subdirectory, but cannot delete siblings.
     if not Exec(ExpandConstant('{sys}\icacls.exe'), '"' + ExpandConstant('{sd}\Temp\IDMLite') + '" /inheritance:r /grant:r "*S-1-5-18:(OI)(CI)F" "*S-1-5-32-544:(OI)(CI)F" "*S-1-5-32-545:(RX,AD)"', '', SW_HIDE, ewWaitUntilTerminated, AclResult) then
       RaiseException('Could not secure the recovery storage directory.');

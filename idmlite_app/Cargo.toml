@@ -1,6 +1,6 @@
 [package]
 name = "idmlite_app"
-version = "1.0.4+1"
+version = "1.0.4+3"
 edition = "2024"
 
 [lib]
